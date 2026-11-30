@@ -15,6 +15,8 @@ export const setHearingMode = (m: HearingMode) => localStorage.setItem(KEY, m);
 export interface OfflineCallbacks extends SttCallbacks {
   onStatus?: (s: string | null) => void;
   onLevel?: (level: number) => void;
+  /** Ile sekund już nagrano — żeby było widać, że mikrofon zbiera dźwięk. */
+  onSeconds?: (s: number) => void;
 }
 
 let worker: Worker | null = null;
@@ -100,7 +102,13 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
     settle = r;
   });
 
+  let ticker: ReturnType<typeof setInterval> | null = null;
+  let partialBusy = false;
+  let lastPartialAt = 0;
+
   const cleanup = () => {
+    if (ticker) clearInterval(ticker);
+    ticker = null;
     try {
       node?.disconnect();
       source?.disconnect();
@@ -113,6 +121,46 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
     source = null;
     stream = null;
     ctx = null;
+  };
+
+  const snapshot = (maxSeconds: number): Float32Array => {
+    const total = chunks.reduce((n, c) => n + c.length, 0);
+    const keep = Math.min(total, Math.floor(sampleRate * maxSeconds));
+    const out = new Float32Array(keep);
+    let need = keep;
+    for (let i = chunks.length - 1; i >= 0 && need > 0; i--) {
+      const c = chunks[i];
+      const take = Math.min(c.length, need);
+      out.set(c.subarray(c.length - take), need - take);
+      need -= take;
+    }
+    return out;
+  };
+
+  /** Podgląd na żywo: co kilka sekund rozpoznaje ostatni fragment. */
+  const startTicker = () => {
+    ticker = setInterval(() => {
+      if (stopped) return;
+      const total = chunks.reduce((n, c) => n + c.length, 0);
+      const dur = total / sampleRate;
+      cb.onSeconds?.(dur);
+      if (partialBusy || dur < 1.5) return;
+      if (Date.now() - lastPartialAt < 2600) return;
+      partialBusy = true;
+      lastPartialAt = Date.now();
+      const audio = resample(snapshot(14), sampleRate);
+      const w = getWorker(cb.onStatus, cb.onError);
+      void transcribe(audio, w)
+        .then((text) => {
+          if (!stopped && text) cb.onInterim?.(text);
+        })
+        .catch(() => {
+          /* podgląd jest dodatkiem — błąd nie przerywa nagrywania */
+        })
+        .finally(() => {
+          partialBusy = false;
+        });
+    }, 600);
   };
 
   const finish = async () => {
@@ -175,6 +223,7 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       node.connect(ctx.destination);
       // model może się pobierać równolegle z mówieniem
       preloadHearing(cb.onStatus);
+      startTicker();
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
       cb.onError?.(name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture');

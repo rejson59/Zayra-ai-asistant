@@ -90,6 +90,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [captionText, setCaptionText] = useState(SENTENCE);
   const [heardText, setHeardText] = useState('');
+  const [hearSeconds, setHearSeconds] = useState(0);
+  const [hearLevel, setHearLevel] = useState(0);
+  const [lastHeard, setLastHeard] = useState('');
   const [brain, setBrain] = useState<Brain>(() => {
     const saved = localStorage.getItem('zayra-brain');
     return BRAINS.find((m) => m.id === saved) ?? DEFAULT_BRAIN;
@@ -349,6 +352,7 @@ export default function App() {
     void Promise.race([handle.done, cap]).then((text) => {
       if (genRef.current !== g) return; // użytkownik przerwał
       const final = (text || transcriptRef.current).trim();
+      setLastHeard(final);
       setLlmProgress(null);
       later(() => void respond(final), 200);
     });
@@ -377,6 +381,8 @@ export default function App() {
     setRevealed(0);
     transcriptRef.current = '';
     setHeardText('');
+    setHearSeconds(0);
+    setHearLevel(0);
     sttRef.current?.abort();
     sttRef.current = null;
 
@@ -396,6 +402,8 @@ export default function App() {
       if (!listeningRef.current) return; // użytkownik już przerwał
       sttRef.current = startHearing({
         onStatus: (s) => setLlmProgress(s),
+        onSeconds: (v) => setHearSeconds(v),
+        onLevel: (v) => setHearLevel(v),
         onInterim: (t) => {
           transcriptRef.current = t;
           setHeardText(t);
@@ -742,16 +750,51 @@ export default function App() {
 
         <div
           aria-live="polite"
-          className="flex min-h-6 max-w-xl items-center justify-center text-center text-[13.5px] leading-snug font-medium text-dim"
+          className="flex min-h-6 w-full max-w-xl flex-col items-center justify-center gap-1 text-center text-[13.5px] leading-snug font-medium text-dim"
         >
           {captions && state === 'listening' && (
-            <p className="text-ink/80">{heardText || 'Słucham…'}</p>
+            <div className="w-full">
+              <div className="mb-1.5 flex items-center justify-center gap-2 text-[10.5px] font-semibold text-dim">
+                <span className="relative flex size-2">
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-accent opacity-60" />
+                  <span className="relative inline-flex size-2 rounded-full bg-accent" />
+                </span>
+                Nagrywam {hearSeconds.toFixed(1)} s
+                <span className="h-1 w-16 overflow-hidden rounded-full bg-surface2">
+                  <span
+                    className="block h-full rounded-full bg-accent transition-all duration-100"
+                    style={{ width: `${Math.min(100, Math.round(hearLevel * 100))}%` }}
+                  />
+                </span>
+              </div>
+              <p className="text-ink/80">
+                {heardText || 'Mów — rozpoznany tekst pojawi się tutaj'}
+              </p>
+            </div>
           )}
           {captions && state === 'thinking' && (
-            <p className="flex items-center gap-2">
-              <Loader2 size={13} className="animate-spin text-accent" />
-              {llmProgress ?? 'Myślę…'}
-            </p>
+            <div className="w-full">
+              <p className="flex items-center justify-center gap-2">
+                <Loader2 size={13} className="animate-spin text-accent" />
+                {llmProgress ?? 'Myślę…'}
+              </p>
+              {lastHeard && (
+                <p className="mt-1 text-[12px] text-dim">
+                  Usłyszałam: <span className="text-ink/80">„{lastHeard}”</span>
+                </p>
+              )}
+            </div>
+          )}
+          {captions && state === 'speaking' && lastHeard && (
+            <button
+              onClick={() => {
+                setAskText(lastHeard);
+                setAskOpen(true);
+              }}
+              className="cursor-pointer text-[11px] font-medium text-dim transition-colors hover:text-accent"
+            >
+              Usłyszałam: „{lastHeard}” — kliknij, by poprawić
+            </button>
           )}
           {captions && state === 'speaking' && (
             <p>

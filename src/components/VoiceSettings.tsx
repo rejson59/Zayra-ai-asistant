@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, Download, FileJson, FileAudio, Loader2, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
+import { Check, Download, FileJson, FileAudio, Loader2, Mic, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { VoiceId } from '@diffusionstudio/vits-web';
 import {
@@ -26,7 +26,12 @@ import {
   testCloudSources,
   type Brain,
 } from '../engine/llm';
-import { getHearingMode, preloadHearing, setHearingMode } from '../engine/hearing';
+import {
+  getHearingMode,
+  preloadHearing,
+  setHearingMode,
+  startOfflineStt,
+} from '../engine/hearing';
 import { IconButton } from './IconButton';
 
 interface Props {
@@ -73,6 +78,9 @@ export function VoiceSettings({
 
   const [showUpload, setShowUpload] = useState(false);
   const [hearMode, setHearMode] = useState(getHearingMode());
+  const [hearTest, setHearTest] = useState<{ phase: string; text: string; done: boolean } | null>(
+    null,
+  );
 
   useEffect(() => {
     if (open) void hasCustomVoice().then(setCustomInstalled);
@@ -175,6 +183,36 @@ export function VoiceSettings({
     } finally {
       setTestBusy(false);
     }
+  };
+
+  /** Nagrywa 5 s i pokazuje dokładnie, co rozpoznał silnik offline. */
+  const runHearingTest = () => {
+    setHearTest({ phase: 'Nagrywam 5 s — mów teraz…', text: '', done: false });
+    let latest = '';
+    const handle = startOfflineStt({
+      onStatus: (s) => {
+        if (s) setHearTest({ phase: s, text: latest, done: false });
+      },
+      onSeconds: (v) =>
+        setHearTest({ phase: `Nagrywam ${v.toFixed(1)} / 5 s — mów…`, text: latest, done: false }),
+      onInterim: (t) => {
+        latest = t;
+        setHearTest({ phase: 'Rozpoznaję…', text: t, done: false });
+      },
+      onError: (e) => setHearTest({ phase: `Błąd: ${e}`, text: latest, done: true }),
+    });
+    if (!handle) {
+      setHearTest({ phase: 'Nie udało się włączyć mikrofonu.', text: '', done: true });
+      return;
+    }
+    setTimeout(() => handle.stop(), 5000);
+    void handle.done.then((t) => {
+      setHearTest({
+        phase: t ? 'Gotowe — usłyszałam:' : 'Gotowe — nic nie rozpoznałam',
+        text: t,
+        done: true,
+      });
+    });
   };
 
   const rowCls = (active: boolean) =>
@@ -399,12 +437,42 @@ export function VoiceSettings({
                         {hearMode === 'browser' && <Check size={14} className="text-accent" />}
                       </button>
                     </div>
-                    <button
-                      onClick={() => preloadHearing((s) => setStatus(s ?? 'Słuch gotowy ✓'))}
-                      className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line px-2.5 py-1.5 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
-                    >
-                      <Download size={12} /> Przygotuj słuch offline
-                    </button>
+                    <div className="mt-2 flex gap-1.5">
+                      <button
+                        onClick={() => preloadHearing((s) => setStatus(s ?? 'Słuch gotowy ✓'))}
+                        className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line px-2.5 py-1.5 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
+                      >
+                        <Download size={12} /> Pobierz model
+                      </button>
+                      <button
+                        onClick={runHearingTest}
+                        disabled={hearTest !== null && !hearTest.done}
+                        className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent px-2.5 py-1.5 text-[10.5px] font-bold text-on-accent disabled:opacity-50"
+                      >
+                        {hearTest !== null && !hearTest.done ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Mic size={12} />
+                        )}
+                        Sprawdź słuch
+                      </button>
+                    </div>
+                    {hearTest && (
+                      <div className="mt-2 rounded-xl border border-line px-2.5 py-2">
+                        <p className="text-[10.5px] font-semibold text-dim">{hearTest.phase}</p>
+                        {hearTest.text && (
+                          <p className="mt-1 text-[12px] leading-snug text-ink">
+                            „{hearTest.text}”
+                          </p>
+                        )}
+                        {hearTest.done && !hearTest.text && (
+                          <p className="mt-1 text-[10.5px] leading-snug text-dim">
+                            Nic nie rozpoznałam. Mów głośniej i bliżej mikrofonu, albo przełącz na
+                            tryb „Przeglądarka”.
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <p className="mt-2 text-[10px] leading-snug text-dim">
                       Offline rozpoznaje po polsku na Twoim urządzeniu — działa też bez internetu i
                       nie wysyła dźwięku nigdzie. Po zatrzymaniu mikrofonu Zayra przez chwilę
