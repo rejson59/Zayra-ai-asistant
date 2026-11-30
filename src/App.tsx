@@ -500,10 +500,21 @@ export default function App() {
   // cache sesji ONNX (przyspieszenie) + auto-wczytanie głosu + profil głosu
   useEffect(() => {
     void (async () => {
-      await enableSessionCache();
+      // cache sesji ONNX to tylko optymalizacja — nie może blokować głosu
+      try {
+        await enableSessionCache();
+      } catch {
+        /* trudno, głos wczyta się i tak */
+      }
       const ok = await tryLoadPublishedVoice();
-      if (ok && !localStorage.getItem('zayra-voice-id')) setVoiceId(CUSTOM_SLOT);
-      await applyVoiceProfile(profileRef.current);
+      if (ok) {
+        const saved = localStorage.getItem('zayra-voice-id');
+        if (!saved || saved === CUSTOM_SLOT) setVoiceId(CUSTOM_SLOT);
+        await applyVoiceProfile(profileRef.current);
+      } else if (voiceIdRef.current === CUSTOM_SLOT) {
+        // pamięć przeglądarki nie pozwala zapisać klonu — mów zapasowym, nie milcz
+        setVoiceId('pl_PL-gosia-medium');
+      }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

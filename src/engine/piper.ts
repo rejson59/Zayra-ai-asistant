@@ -43,12 +43,16 @@ export function ensureBuiltin(id: VoiceId, onProgress?: ProgressCallback): Promi
   return download(id, onProgress);
 }
 
-/** Synteza do WAV (Blob). Dla własnego głosu czyta pliki z OPFS. */
-export function synthesize(
+/** Synteza do WAV (Blob). Gdy głos Zayry zniknął z pamięci — odtwarza się sam. */
+export async function synthesize(
   text: string,
   voiceId: VoiceId,
   onProgress?: ProgressCallback,
 ): Promise<Blob> {
+  if (voiceId === CUSTOM_SLOT && !(await hasCustomVoice())) {
+    const ok = await ensureCustomVoice();
+    if (!ok) throw new Error('Głos Zayry jest niedostępny w tej karcie — używam zapasowego.');
+  }
   return predict({ text, voiceId }, onProgress);
 }
 
@@ -59,10 +63,121 @@ export async function installCustomVoice(onnx: Blob, config: Blob): Promise<void
   await writeFile(dir, CUSTOM_CFG, config);
 }
 
+/** Głos jest gotowy tylko gdy OBA pliki są kompletne (łapie urwane zapisy). */
 export async function hasCustomVoice(): Promise<boolean> {
   try {
     const dir = await piperDir(false);
-    return await exists(dir, CUSTOM_ONNX);
+    const fh = await dir.getFileHandle(CUSTOM_ONNX);
+    const f = await fh.getFile();
+    return f.size > 1_000_000 && (await exists(dir, CUSTOM_CFG));
+  } catch {
+    return false;
+  }
+}
+
+/** Czy przeglądarka w ogóle pozwala zapisać głos (OPFS bywa blokowany w iframe). */
+export async function opfsAvailable(): Promise<boolean> {
+  try {
+    const dir = await piperDir(true);
+    const probe = '.probe';
+    await writeFile(dir, probe, new Blob(['ok']));
+    await dir.removeEntry(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let lastVoiceError: string | null = null;
+export const voiceError = () => lastVoiceError;
+
+const readyListeners = new Set<(ready: boolean) => void>();
+/** Powiadamia UI, gdy własny głos stanie się gotowy (np. w tle przy starcie). */
+export const onCustomVoiceReady = (fn: (ready: boolean) => void) => {
+  readyListeners.add(fn);
+  return () => void readyListeners.delete(fn);
+};
+const emitReady = (ready: boolean) => readyListeners.forEach((f) => f(ready));
+
+let installing: Promise<boolean> | null = null;
+
+/**
+ * Instaluje głos Zayry z repo (/voice/zayra.onnx) — bez żadnego wgrywania ręcznego.
+ * Idempotentny, z postępem i weryfikacją zapisu. Sam się ponawia po wyczyszczeniu pamięci.
+ */
+export function ensureCustomVoice(onProgress?: (p: number) => void): Promise<boolean> {
+  if (installing) return installing;
+  installing = (async () => {
+    lastVoiceError = null;
+    try {
+      if (await hasCustomVoice()) {
+        onProgress?.(1);
+        emitReady(true);
+        return true;
+      }
+      if (!(await opfsAvailable())) {
+        lastVoiceError = 'no-opfs';
+        return false;
+      }
+      onProgress?.(0);
+      const res = await fetch('/voice/zayra.onnx');
+      if (!res.ok) {
+        lastVoiceError = 'missing';
+        return false;
+      }
+      const total = Number(res.headers.get('Content-Length') ?? 0);
+      let blob: Blob;
+      if (res.body) {
+        const reader = res.body.getReader();
+        const chunks: BlobPart[] = [];
+        let loaded = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value as BlobPart);
+          loaded += value.length;
+          // 0..0.9 = pobieranie, 0.9..1 = zapis
+          onProgress?.(total ? Math.min(0.9, (loaded / total) * 0.9) : 0.3);
+        }
+        blob = new Blob(chunks);
+      } else {
+        blob = await res.blob();
+      }
+      if (blob.size < 1_000_000) {
+        lastVoiceError = 'missing';
+        return false;
+      }
+      const cfgRes = await fetch('/voice/zayra.onnx.json');
+      if (!cfgRes.ok) {
+        lastVoiceError = 'missing';
+        return false;
+      }
+      const cfg = await cfgRes.blob();
+      onProgress?.(0.94);
+      await installCustomVoice(blob, cfg);
+      if (!(await hasCustomVoice())) {
+        lastVoiceError = 'quota';
+        return false;
+      }
+      onProgress?.(1);
+      emitReady(true);
+      return true;
+    } catch (e) {
+      lastVoiceError =
+        e instanceof Error && /quota/i.test(e.message + e.name) ? 'quota' : 'network';
+      return false;
+    } finally {
+      installing = null;
+    }
+  })();
+  return installing;
+}
+
+/** Czy głos Zayry jest dostępny do pobrania z serwera (tanio, bez ściągania 63 MB). */
+export async function publishedVoiceAvailable(): Promise<boolean> {
+  try {
+    const r = await fetch('/voice/zayra.onnx', { method: 'HEAD' });
+    return r.ok;
   } catch {
     return false;
   }
@@ -163,21 +278,7 @@ export function splitSentences(text: string): string[] {
 
 /**
  * Wczytuje głos opublikowany przez GitHub Actions (/voice/zayra.onnx).
- * Jeśli własny głos jest już zainstalowany, nie nadpisuje go.
- * Zwraca true, gdy własny głos (z repo lub wgrany) jest dostępny.
+ * Nie nadpisuje już zainstalowanego głosu. Nigdy nie wymaga ręcznego wgrywania.
  */
-export async function tryLoadPublishedVoice(): Promise<boolean> {
-  try {
-    if (await hasCustomVoice()) return true;
-    const head = await fetch('/voice/zayra.onnx', { method: 'HEAD' });
-    if (!head.ok) return false;
-    const [onnx, cfg] = await Promise.all([
-      fetch('/voice/zayra.onnx').then((r) => r.blob()),
-      fetch('/voice/zayra.onnx.json').then((r) => r.blob()),
-    ]);
-    await installCustomVoice(onnx, cfg);
-    return true;
-  } catch {
-    return false;
-  }
-}
+export const tryLoadPublishedVoice = (onProgress?: (p: number) => void): Promise<boolean> =>
+  ensureCustomVoice(onProgress);

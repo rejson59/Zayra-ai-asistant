@@ -7,11 +7,14 @@ import {
   PL_VOICES,
   VOICE_PROFILES,
   ensureBuiltin,
+  ensureCustomVoice,
   hasCustomVoice,
   installCustomVoice,
   isCustom,
+  onCustomVoiceReady,
   removeCustomVoice,
   synthesize,
+  voiceError,
   type VoiceProfile,
 } from '../engine/piper';
 import {
@@ -66,9 +69,14 @@ export function VoiceSettings({
   const onnxInput = useRef<HTMLInputElement>(null);
   const cfgInput = useRef<HTMLInputElement>(null);
 
+  const [showUpload, setShowUpload] = useState(false);
+
   useEffect(() => {
     if (open) void hasCustomVoice().then(setCustomInstalled);
   }, [open]);
+
+  // głos może dograć się w tle przy starcie — odśwież stan bez przeładowania
+  useEffect(() => onCustomVoiceReady(setCustomInstalled), []);
 
   useEffect(() => {
     if (!open) return;
@@ -92,12 +100,33 @@ export function VoiceSettings({
     }
   };
 
-  const chooseCustom = () => {
+  const chooseCustom = async () => {
     if (customInstalled) {
       onVoiceChange(CUSTOM_SLOT);
-      setStatus('Własny głos aktywny ✓');
+      setStatus('Głos Zayry aktywny ✓');
+      return;
+    }
+    // brak w pamięci przeglądarki (nowe urządzenie / wyczyszczony cache / nowy adres podglądu)
+    // -> pobierz wytrenowany głos z repo automatycznie. Zero wgrywania.
+    setBusy(true);
+    setProgress(0);
+    setStatus('Pobieram głos Zayry (raz, ~64 MB)…');
+    const ok = await ensureCustomVoice(setProgress);
+    setBusy(false);
+    if (ok) {
+      setCustomInstalled(true);
+      onVoiceChange(CUSTOM_SLOT);
+      setStatus('Głos Zayry gotowy ✓');
+      return;
+    }
+    const err = voiceError();
+    if (err === 'no-opfs' || err === 'quota') {
+      setStatus(
+        'Ta karta nie pozwala zapisać głosu. Otwórz Zayrę w nowej karcie (nie w podglądzie) i kliknij ponownie.',
+      );
+      setShowUpload(true);
     } else {
-      setStatus('Najpierw wgraj własny model poniżej.');
+      setStatus('Nie udało się pobrać głosu — sprawdź sieć i kliknij ponownie.');
     }
   };
 
@@ -209,13 +238,39 @@ export function VoiceSettings({
                           {voiceId === v.id && <Check size={14} className="text-accent" />}
                         </button>
                       ))}
-                      <button onClick={chooseCustom} className={rowCls(isCustom(voiceId))}>
-                        Własny głos (wgrany)
-                        {isCustom(voiceId) && <Check size={14} className="text-accent" />}
+                      <button
+                        onClick={chooseCustom}
+                        disabled={busy}
+                        className={`${rowCls(isCustom(voiceId))} disabled:opacity-60`}
+                      >
+                        <span className="flex flex-col items-start">
+                          <span>Zayra · Twój głos</span>
+                          <span className="text-[10px] font-medium text-dim">
+                            {customInstalled
+                              ? 'wytrenowany, gotowy offline'
+                              : 'kliknij — pobierze się sam (~64 MB)'}
+                          </span>
+                        </span>
+                        {busy && !customInstalled ? (
+                          <Loader2 size={14} className="animate-spin text-accent" />
+                        ) : (
+                          isCustom(voiceId) && <Check size={14} className="text-accent" />
+                        )}
                       </button>
                     </div>
 
-                    <div className="mt-2.5 rounded-2xl border border-dashed border-line p-2.5">
+                    <button
+                      onClick={() => setShowUpload((v) => !v)}
+                      className="mt-2 cursor-pointer text-[10px] font-semibold text-dim underline-offset-2 hover:text-ink hover:underline"
+                    >
+                      {showUpload ? 'Ukryj ręczne wgrywanie' : 'Masz inny model? Wgraj ręcznie'}
+                    </button>
+
+                    <div
+                      className={`mt-2 rounded-2xl border border-dashed border-line p-2.5 ${
+                        showUpload ? '' : 'hidden'
+                      }`}
+                    >
                       <p className="mb-2 text-[10.5px] font-medium text-dim">
                         Wgraj model: <span className="text-ink">.onnx</span> +{' '}
                         <span className="text-ink">.onnx.json</span>
