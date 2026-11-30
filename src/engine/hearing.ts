@@ -2,6 +2,10 @@
  * Słuch Zayry. Dwa tory:
  *  - 'offline': własny mikrofon + Whisper w przeglądarce (nie zależy od Google),
  *  - 'browser': Web Speech API (szybki, ale wymaga usługi przeglądarki).
+ *
+ * Nagrywanie idzie przez MediaRecorder, a odsłuchany plik dekodujemy i
+ * przeskalowujemy w OfflineAudioContext. Wcześniej ScriptProcessor przy
+ * wymuszonym 16 kHz dawał zniekształcony dźwięk („Kim jesteś” -> „Wielka wioska”).
  */
 import { startStt, type SttCallbacks, type SttHandle } from './stt';
 
@@ -29,8 +33,9 @@ export const setLivePreview = (v: boolean) => localStorage.setItem(LKEY, v ? '1'
 export interface OfflineCallbacks extends SttCallbacks {
   onStatus?: (s: string | null) => void;
   onLevel?: (level: number) => void;
-  /** Ile sekund już nagrano — żeby było widać, że mikrofon zbiera dźwięk. */
   onSeconds?: (s: number) => void;
+  /** Gotowe nagranie — można go odsłuchać i sprawdzić, czy dźwięk jest poprawny. */
+  onAudio?: (blob: Blob, seconds: number) => void;
 }
 
 let worker: Worker | null = null;
@@ -80,7 +85,6 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
   return worker;
 }
 
-/** Pobiera model z wyprzedzeniem, żeby pierwsze pytanie nie czekało. */
 export function preloadHearing(onStatus?: (s: string | null) => void): void {
   if (ready) return;
   getWorker(onStatus).postMessage({ type: 'load' });
@@ -96,27 +100,36 @@ function transcribe(audio: Float32Array, w: Worker): Promise<string> {
   });
 }
 
-/** Zmienia częstotliwość próbkowania na 16 kHz (tego wymaga Whisper). */
-function resample(input: Float32Array, from: number, to = 16000): Float32Array {
-  if (from === to) return input;
-  const ratio = from / to;
-  const len = Math.floor(input.length / ratio);
-  const out = new Float32Array(len);
-  for (let i = 0; i < len; i++) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(i0 + 1, input.length - 1);
-    const frac = pos - i0;
-    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+type AudioCtor = new (opts?: AudioContextOptions) => AudioContext;
+const audioCtor = (): AudioCtor =>
+  window.AudioContext ??
+  (window as unknown as { webkitAudioContext: AudioCtor }).webkitAudioContext;
+
+/** Dekoduje nagranie i przeskalowuje do 16 kHz resamplerem przeglądarki. */
+async function blobTo16k(blob: Blob): Promise<Float32Array> {
+  const bytes = await blob.arrayBuffer();
+  const Ctor = audioCtor();
+  const ctx = new Ctor();
+  let decoded: AudioBuffer;
+  try {
+    decoded = await ctx.decodeAudioData(bytes);
+  } finally {
+    void ctx.close();
   }
-  return out;
+  const target = 16000;
+  if (decoded.sampleRate === target) return new Float32Array(decoded.getChannelData(0));
+  const frames = Math.max(1, Math.ceil(decoded.duration * target));
+  const off = new OfflineAudioContext(1, frames, target);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const rendered = await off.startRendering();
+  return new Float32Array(rendered.getChannelData(0));
 }
 
-/**
- * Przygotowanie nagrania: ucina ciszę na brzegach i wyrównuje głośność.
- * Whisper gubi się na cichym dźwięku i „dopowiada” rzeczy w ciszy.
- */
-function tidy(input: Float32Array, rate: number): Float32Array {
+/** Ucina ciszę na brzegach i wyrównuje głośność (Whisper gubi się na cichym dźwięku). */
+function tidy(input: Float32Array, rate = 16000): Float32Array {
   const gate = 0.008;
   let first = 0;
   let last = input.length - 1;
@@ -135,125 +148,102 @@ function tidy(input: Float32Array, rate: number): Float32Array {
   return out;
 }
 
-/** Nasłuch offline: zbiera dźwięk z mikrofonu, po zatrzymaniu rozpoznaje po polsku. */
+function pickMime(): string {
+  const options = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+  for (const m of options) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
+}
+
+/** Nasłuch offline: nagrywa, po zatrzymaniu rozpoznaje po polsku. */
 export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
   let stream: MediaStream | null = null;
+  let recorder: MediaRecorder | null = null;
   let ctx: AudioContext | null = null;
-  let node: ScriptProcessorNode | null = null;
-  let source: MediaStreamAudioSourceNode | null = null;
-  const chunks: Float32Array[] = [];
+  let analyser: AnalyserNode | null = null;
+  let ticker: ReturnType<typeof setInterval> | null = null;
+  const parts: Blob[] = [];
   let stopped = false;
-  let sampleRate = 48000;
+  let startedAt = 0;
+  let partialBusy = false;
+  let lastPartialAt = 0;
   let settle: (t: string) => void = () => {};
   const done = new Promise<string>((r) => {
     settle = r;
   });
 
-  let ticker: ReturnType<typeof setInterval> | null = null;
-  let partialBusy = false;
-  let lastPartialAt = 0;
-
   const cleanup = () => {
     if (ticker) clearInterval(ticker);
     ticker = null;
     try {
-      node?.disconnect();
-      source?.disconnect();
+      analyser?.disconnect();
     } catch {
       /* ignore */
     }
     stream?.getTracks().forEach((t) => t.stop());
     void ctx?.close();
-    node = null;
-    source = null;
-    stream = null;
+    analyser = null;
     ctx = null;
+    stream = null;
   };
 
-  const snapshot = (maxSeconds: number): Float32Array => {
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    const keep = Math.min(total, Math.floor(sampleRate * maxSeconds));
-    const out = new Float32Array(keep);
-    let need = keep;
-    for (let i = chunks.length - 1; i >= 0 && need > 0; i--) {
-      const c = chunks[i];
-      const take = Math.min(c.length, need);
-      out.set(c.subarray(c.length - take), need - take);
-      need -= take;
-    }
-    return out;
+  const currentBlob = () => new Blob(parts, { type: recorder?.mimeType || 'audio/webm' });
+
+  const recognise = async (blob: Blob): Promise<string> => {
+    const raw = await blobTo16k(blob);
+    const audio = tidy(raw);
+    if (audio.length < 1600) return '';
+    const w = getWorker(cb.onStatus, cb.onError);
+    return transcribe(audio, w);
   };
 
-  /** Podgląd na żywo: co kilka sekund rozpoznaje ostatni fragment. */
-  const startTicker = () => {
-    ticker = setInterval(() => {
-      if (stopped) return;
-      const total = chunks.reduce((n, c) => n + c.length, 0);
-      const dur = total / sampleRate;
-      cb.onSeconds?.(dur);
-      if (!getLivePreview()) return;
-      if (partialBusy || dur < 2.5) return;
-      if (Date.now() - lastPartialAt < 5000) return;
-      partialBusy = true;
-      lastPartialAt = Date.now();
-      const audio = tidy(resample(snapshot(8), sampleRate), 16000);
-      if (audio.length < 1600) {
-        partialBusy = false;
-        return;
-      }
-      const w = getWorker(cb.onStatus, cb.onError);
-      void transcribe(audio, w)
-        .then((text) => {
-          if (!stopped && text) cb.onInterim?.(text);
-        })
-        .catch(() => {
-          /* podgląd jest dodatkiem — błąd nie przerywa nagrywania */
-        })
-        .finally(() => {
-          partialBusy = false;
-        });
-    }, 600);
-  };
-
-  const finish = async () => {
+  const finish = () => {
     if (stopped) return;
     stopped = true;
-    cleanup();
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    if (total < sampleRate * 0.25) {
+    const rec = recorder;
+    const seconds = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+    if (!rec || rec.state === 'inactive') {
+      cleanup();
       cb.onFinal?.('');
       settle('');
       return;
     }
-    const merged = new Float32Array(total);
-    let off = 0;
-    for (const c of chunks) {
-      merged.set(c, off);
-      off += c.length;
-    }
-    const audio = tidy(resample(merged, sampleRate), 16000);
-    if (audio.length < 1600) {
-      cb.onFinal?.('');
-      settle('');
-      return;
-    }
-    const t0 = Date.now();
-    cb.onStatus?.('Rozpoznaję mowę…');
-    const tick = setInterval(() => {
-      cb.onStatus?.(`Rozpoznaję mowę… ${((Date.now() - t0) / 1000).toFixed(1)} s`);
-    }, 250);
+    rec.onstop = () => {
+      cleanup();
+      void (async () => {
+        const blob = currentBlob();
+        cb.onAudio?.(blob, seconds);
+        if (blob.size < 1200 || seconds < 0.3) {
+          cb.onFinal?.('');
+          settle('');
+          return;
+        }
+        const t0 = Date.now();
+        cb.onStatus?.('Rozpoznaję mowę…');
+        const tick = setInterval(() => {
+          cb.onStatus?.(`Rozpoznaję mowę… ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        }, 250);
+        try {
+          const text = await recognise(blob);
+          clearInterval(tick);
+          cb.onStatus?.(null);
+          if (text) cb.onInterim?.(text);
+          cb.onFinal?.(text);
+          settle(text);
+        } catch (err) {
+          clearInterval(tick);
+          cb.onStatus?.(null);
+          cb.onError?.(err instanceof Error ? err.message : 'Błąd rozpoznawania');
+          cb.onFinal?.('');
+          settle('');
+        }
+      })();
+    };
     try {
-      const w = getWorker(cb.onStatus, cb.onError);
-      const text = await transcribe(audio, w);
-      clearInterval(tick);
-      cb.onStatus?.(null);
-      if (text) cb.onInterim?.(text);
-      cb.onFinal?.(text);
-      settle(text);
-    } catch (err) {
-      clearInterval(tick);
-      cb.onStatus?.(null);
-      cb.onError?.(err instanceof Error ? err.message : 'Błąd rozpoznawania');
+      rec.stop();
+    } catch {
+      cleanup();
       cb.onFinal?.('');
       settle('');
     }
@@ -264,34 +254,54 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-      const Ctor =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      try {
-        // 16 kHz od razu: przeglądarka przeskaluje dźwięk porządnie, bez zniekształceń
-        ctx = new Ctor({ sampleRate: 16000 });
-      } catch {
-        ctx = new Ctor();
-      }
-      await ctx.resume();
-      sampleRate = ctx.sampleRate;
-      source = ctx.createMediaStreamSource(stream);
-      node = ctx.createScriptProcessor(4096, 1, 1);
-      node.onaudioprocess = (ev) => {
-        if (stopped) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        chunks.push(new Float32Array(input));
-        if (cb.onLevel) {
-          let sum = 0;
-          for (let i = 0; i < input.length; i += 8) sum += input[i] * input[i];
-          cb.onLevel(Math.min(1, Math.sqrt(sum / (input.length / 8)) * 6));
-        }
+      const mime = pickMime();
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size) parts.push(e.data);
       };
-      source.connect(node);
-      node.connect(ctx.destination);
-      // model może się pobierać równolegle z mówieniem
+      recorder.start(250);
+      startedAt = Date.now();
+
+      // tylko pomiar poziomu do słupków — nie ruszamy próbek dźwięku
+      const Ctor = audioCtor();
+      ctx = new Ctor();
+      await ctx.resume();
+      const src = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.fftSize);
+
+      ticker = setInterval(() => {
+        if (stopped) return;
+        const secs = (Date.now() - startedAt) / 1000;
+        cb.onSeconds?.(secs);
+        if (analyser) {
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i += 4) {
+            const v = (buf[i] - 128) / 128;
+            sum += v * v;
+          }
+          cb.onLevel?.(Math.min(1, Math.sqrt(sum / (buf.length / 4)) * 6));
+        }
+        if (!getLivePreview() || partialBusy || secs < 2.5) return;
+        if (Date.now() - lastPartialAt < 5000) return;
+        partialBusy = true;
+        lastPartialAt = Date.now();
+        void recognise(currentBlob())
+          .then((text) => {
+            if (!stopped && text) cb.onInterim?.(text);
+          })
+          .catch(() => {
+            /* podgląd jest dodatkiem */
+          })
+          .finally(() => {
+            partialBusy = false;
+          });
+      }, 400);
+
       preloadHearing(cb.onStatus);
-      startTicker();
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
       cb.onError?.(name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture');
@@ -301,9 +311,14 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
   })();
 
   return {
-    stop: () => void finish(),
+    stop: finish,
     abort: () => {
       stopped = true;
+      try {
+        if (recorder && recorder.state !== 'inactive') recorder.stop();
+      } catch {
+        /* ignore */
+      }
       cleanup();
       settle('');
     },

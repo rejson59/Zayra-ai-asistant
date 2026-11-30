@@ -85,9 +85,13 @@ export function VoiceSettings({
   const [hearMode, setHearMode] = useState(getHearingMode());
   const [quality, setQuality] = useState<AsrQuality>(getAsrQuality());
   const [live, setLive] = useState(getLivePreview());
-  const [hearTest, setHearTest] = useState<{ phase: string; text: string; done: boolean } | null>(
-    null,
-  );
+  const [hearTest, setHearTest] = useState<{
+    phase: string;
+    text: string;
+    done: boolean;
+    url?: string;
+    seconds?: number;
+  } | null>(null);
 
   useEffect(() => {
     if (open) void hasCustomVoice().then(setCustomInstalled);
@@ -213,6 +217,15 @@ export function VoiceSettings({
         setHearTest({ phase: 'Rozpoznaję…', text: t, done: false });
       },
       onError: (e) => setHearTest({ phase: `Błąd: ${e}`, text: latest, done: true }),
+      onAudio: (blob, seconds) => {
+        setHearTest((prev) => ({
+          phase: prev?.phase ?? 'Rozpoznaję…',
+          text: prev?.text ?? latest,
+          done: prev?.done ?? false,
+          url: URL.createObjectURL(blob),
+          seconds,
+        }));
+      },
     });
     if (!handle) {
       setHearTest({ phase: 'Nie udało się włączyć mikrofonu.', text: '', done: true });
@@ -535,6 +548,31 @@ export function VoiceSettings({
                         {hearTest.text && (
                           <p className="mt-1 text-[12px] leading-snug text-ink">
                             „{hearTest.text}”
+                          </p>
+                        )}
+                        {hearTest.url && (
+                          <div className="mt-2 flex items-center gap-2">
+                            <button
+                              onClick={() => {
+                                const a = new Audio(hearTest.url);
+                                void a.play();
+                              }}
+                              className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
+                            >
+                              <Play size={11} /> Odsłuchaj nagranie
+                            </button>
+                            {typeof hearTest.seconds === 'number' && (
+                              <span className="text-[10px] text-dim">
+                                {hearTest.seconds.toFixed(1)} s
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {hearTest.url && hearTest.done && (
+                          <p className="mt-1.5 text-[10px] leading-snug text-dim">
+                            Nagranie brzmi normalnie, a tekst jest błędny? Winny jest model —
+                            przełącz na „Dokładny”. Nagranie brzmi zniekształcone lub przyspieszone?
+                            Winny jest tor dźwięku.
                           </p>
                         )}
                         {hearTest.done && !hearTest.text && (
