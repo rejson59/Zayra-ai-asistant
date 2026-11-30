@@ -120,13 +120,15 @@ export function VoiceSettings({
       return;
     }
     const err = voiceError();
-    if (err === 'no-opfs' || err === 'quota') {
-      setStatus(
-        'Ta karta nie pozwala zapisać głosu. Otwórz Zayrę w nowej karcie (nie w podglądzie) i kliknij ponownie.',
-      );
+    if (err === 'no-opfs') {
+      setStatus('Ta karta nie pozwala zapisać głosu. Otwórz Zayrę pod jej stałym adresem i kliknij ponownie.');
       setShowUpload(true);
+    } else if (err === 'quota') {
+      setStatus('Brak miejsca w pamięci przeglądarki. Zwolnij miejsce na dysku i kliknij ponownie.');
+    } else if (err === 'missing') {
+      setStatus('Nie znalazłam pliku głosu na serwerze. Odśwież stronę (Ctrl+Shift+R) i kliknij ponownie.');
     } else {
-      setStatus('Nie udało się pobrać głosu — sprawdź sieć i kliknij ponownie.');
+      setStatus('Pobieranie się zerwało. Kliknij jeszcze raz — dokończy od miejsca przerwania.');
     }
   };
 

@@ -110,6 +110,8 @@ export default function App() {
   const voiceIdRef = useRef(voiceId);
   voiceIdRef.current = voiceId;
   const genRef = useRef(0);
+  // ustawiane synchronicznie — nie zależy od tego, kiedy React przerysuje
+  const listeningRef = useRef(false);
   const captionTextRef = useRef(captionText);
   captionTextRef.current = captionText;
   const brainRef = useRef(brain);
@@ -250,6 +252,8 @@ export default function App() {
     setRevealed(0);
     const prompt = userText.trim();
     if (!prompt) {
+      setAskOpen(true);
+      showToast('Nie rozpoznałam mowy — mów bliżej mikrofonu albo napisz pytanie poniżej.', 5000);
       await speakText('Nie dosłyszałam. Powtórz, proszę.', gen);
       return;
     }
@@ -323,6 +327,7 @@ export default function App() {
   };
 
   const finishListening = () => {
+    listeningRef.current = false;
     clearTimers();
     sttRef.current?.stop();
     sttRef.current = null;
@@ -351,44 +356,71 @@ export default function App() {
     engine.stopTts();
     engine.stopPlayback();
     setState('listening');
+    listeningRef.current = true;
     engine.resetVad();
     setRevealed(0);
     transcriptRef.current = '';
     setHeardText('');
     sttRef.current?.abort();
-    sttRef.current = startStt({
-      onInterim: (t) => {
-        transcriptRef.current = t;
-        setHeardText(t);
-      },
-      onFinal: (t) => {
-        if (t) transcriptRef.current = t;
-      },
-      onError: (err) => {
-        if (err === 'not-allowed' || err === 'service-not-allowed') {
-          sttRef.current?.abort();
-          sttRef.current = null;
-          engine.disableMic();
-          setMicLive(false);
-          setState('idle');
-          setMicBlocked(true);
-          setMicHelp(err === 'service-not-allowed' ? 'framed' : 'denied');
-        }
-      },
-    });
+    sttRef.current = null;
+
+    // NAJPIERW zgoda na mikrofon, DOPIERO POTEM rozpoznawanie.
+    // Odwrotna kolejność dawała ciche 'not-allowed' i Zayra głuchła.
     void engine.enableMic().then((ok) => {
       setMicLive(ok);
-      if (ok) {
-        setMicBlocked(false);
+      if (!ok) {
+        setState('idle');
+        setMicBlocked(true);
+        const e = engine.micError;
+        if (e === 'NotFoundError' || e === 'OverconstrainedError') setMicHelp('no-device');
+        else void diagnoseMic().then(setMicHelp);
         return;
       }
-      sttRef.current?.abort();
-      sttRef.current = null;
-      setState('idle');
-      setMicBlocked(true);
-      const e = engine.micError;
-      if (e === 'NotFoundError' || e === 'OverconstrainedError') setMicHelp('no-device');
-      else void diagnoseMic().then(setMicHelp);
+      setMicBlocked(false);
+      if (!listeningRef.current) return; // użytkownik już przerwał
+      sttRef.current = startStt({
+        onInterim: (t) => {
+          transcriptRef.current = t;
+          setHeardText(t);
+        },
+        onFinal: (t) => {
+          if (t) transcriptRef.current = t;
+        },
+        onError: (err) => {
+          if (err === 'not-allowed' || err === 'service-not-allowed') {
+            sttRef.current?.abort();
+            sttRef.current = null;
+            engine.disableMic();
+            setMicLive(false);
+            setState('idle');
+            setMicBlocked(true);
+            setMicHelp(err === 'service-not-allowed' ? 'framed' : 'denied');
+            return;
+          }
+          if (err === 'audio-capture') {
+            sttRef.current?.abort();
+            sttRef.current = null;
+            setState('idle');
+            showToast('Mikrofon jest zajęty przez inną aplikację — zamknij ją i spróbuj ponownie.', 5000);
+            setAskOpen(true);
+            return;
+          }
+          if (err === 'network') {
+            showToast('Rozpoznawanie mowy potrzebuje internetu (usługa przeglądarki). Napisz pytanie.', 5000);
+            setAskOpen(true);
+            return;
+          }
+          if (err === 'language-not-supported') {
+            showToast('Ta przeglądarka nie rozpoznaje polskiej mowy — użyj Chrome lub napisz pytanie.', 5500);
+            setAskOpen(true);
+          }
+        },
+      });
+      if (!sttRef.current) {
+        setState('idle');
+        showToast('Nie udało się uruchomić rozpoznawania mowy — napisz pytanie.', 4500);
+        setAskOpen(true);
+      }
     });
   };
 
@@ -398,6 +430,7 @@ export default function App() {
     if (!q) return;
     setAskOpen(false);
     setAskText('');
+    listeningRef.current = false;
     genRef.current++;
     clearTimers();
     cancelSpeech();
@@ -418,6 +451,7 @@ export default function App() {
   };
 
   const stop = () => {
+    listeningRef.current = false;
     genRef.current++;
     clearTimers();
     cancelSpeech();

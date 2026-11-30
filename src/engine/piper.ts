@@ -105,6 +105,69 @@ const emitReady = (ready: boolean) => readyListeners.forEach((f) => f(ready));
 
 let installing: Promise<boolean> | null = null;
 
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Pobiera duży plik w kawałkach (HTTP Range) z ponawianiem.
+ * 63 MB jednym strzałem łatwo się zrywa — kawałki pozwalają dokończyć pobieranie.
+ */
+async function fetchBig(url: string, onProgress?: (p: number) => void): Promise<Blob> {
+  const CHUNK = 8 * 1024 * 1024;
+  let total = 0;
+  let ranges = false;
+  const head = await fetch(url, { method: 'HEAD' });
+  if (!head.ok) throw new Error('missing');
+  total = Number(head.headers.get('Content-Length') ?? 0);
+  ranges = (head.headers.get('Accept-Ranges') ?? '').toLowerCase().includes('bytes');
+
+  if (!ranges || !total) {
+    // serwer nie wspiera zakresów — pobierz całość, ale z postępem
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('missing');
+    if (!res.body) return res.blob();
+    const reader = res.body.getReader();
+    const parts: BlobPart[] = [];
+    let loaded = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value as BlobPart);
+      loaded += value.length;
+      onProgress?.(total ? Math.min(0.9, (loaded / total) * 0.9) : 0.3);
+    }
+    return new Blob(parts);
+  }
+
+  const parts: Blob[] = [];
+  for (let start = 0; start < total; start += CHUNK) {
+    const end = Math.min(start + CHUNK, total) - 1;
+    let piece: Blob | null = null;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 4 && !piece; attempt++) {
+      try {
+        const r = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+        if (r.status === 200) {
+          // serwer zignorował Range — oddał całość
+          const whole = await r.blob();
+          onProgress?.(0.9);
+          return whole;
+        }
+        if (r.status !== 206) throw new Error('http ' + r.status);
+        const b = await r.blob();
+        if (b.size !== end - start + 1) throw new Error('short');
+        piece = b;
+      } catch (e) {
+        lastErr = e;
+        await wait(500 * (attempt + 1));
+      }
+    }
+    if (!piece) throw lastErr instanceof Error ? lastErr : new Error('network');
+    parts.push(piece);
+    onProgress?.(Math.min(0.9, ((end + 1) / total) * 0.9));
+  }
+  return new Blob(parts);
+}
+
 /**
  * Instaluje głos Zayry z repo (/voice/zayra.onnx) — bez żadnego wgrywania ręcznego.
  * Idempotentny, z postępem i weryfikacją zapisu. Sam się ponawia po wyczyszczeniu pamięci.
@@ -123,30 +186,14 @@ export function ensureCustomVoice(onProgress?: (p: number) => void): Promise<boo
         lastVoiceError = 'no-opfs';
         return false;
       }
+      // poproś o trwałą pamięć — przeglądarka nie wyrzuci głosu przy sprzątaniu
+      try {
+        await navigator.storage?.persist?.();
+      } catch {
+        /* nie wszystkie przeglądarki pozwalają */
+      }
       onProgress?.(0);
-      const res = await fetch(VOICE_ONNX_URL);
-      if (!res.ok) {
-        lastVoiceError = 'missing';
-        return false;
-      }
-      const total = Number(res.headers.get('Content-Length') ?? 0);
-      let blob: Blob;
-      if (res.body) {
-        const reader = res.body.getReader();
-        const chunks: BlobPart[] = [];
-        let loaded = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value as BlobPart);
-          loaded += value.length;
-          // 0..0.9 = pobieranie, 0.9..1 = zapis
-          onProgress?.(total ? Math.min(0.9, (loaded / total) * 0.9) : 0.3);
-        }
-        blob = new Blob(chunks);
-      } else {
-        blob = await res.blob();
-      }
+      const blob = await fetchBig(VOICE_ONNX_URL, onProgress);
       if (blob.size < 1_000_000) {
         lastVoiceError = 'missing';
         return false;
@@ -167,8 +214,12 @@ export function ensureCustomVoice(onProgress?: (p: number) => void): Promise<boo
       emitReady(true);
       return true;
     } catch (e) {
-      lastVoiceError =
-        e instanceof Error && /quota/i.test(e.message + e.name) ? 'quota' : 'network';
+      const msg = e instanceof Error ? `${e.name} ${e.message}` : '';
+      lastVoiceError = /quota/i.test(msg)
+        ? 'quota'
+        : /missing|404/i.test(msg)
+          ? 'missing'
+          : 'network';
       return false;
     } finally {
       installing = null;
