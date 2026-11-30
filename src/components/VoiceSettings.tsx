@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, Download, FileJson, FileAudio, Loader2, Mic, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
+import { Check, Download, FileJson, FileAudio, Loader2, Mic, Play, Settings2, Trash2, Upload, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { VoiceId } from '@diffusionstudio/vits-web';
 import {
@@ -28,6 +28,7 @@ import {
 } from '../engine/llm';
 import {
   getAsrQuality,
+  asrDevice,
   getHearingMode,
   getLivePreview,
   setLivePreview,
@@ -37,6 +38,8 @@ import {
   startOfflineStt,
   type AsrQuality,
 } from '../engine/hearing';
+import { disableTurbo, enableTurbo, turboActive, turboWanted } from '../engine/turbo';
+import { fmt, getPerf } from '../engine/perf';
 import { IconButton } from './IconButton';
 
 interface Props {
@@ -85,6 +88,7 @@ export function VoiceSettings({
   const [hearMode, setHearMode] = useState(getHearingMode());
   const [quality, setQuality] = useState<AsrQuality>(getAsrQuality());
   const [live, setLive] = useState(getLivePreview());
+  const [turbo, setTurbo] = useState(turboWanted());
   const [hearTest, setHearTest] = useState<{
     phase: string;
     text: string;
@@ -431,6 +435,61 @@ export function VoiceSettings({
                 {tab === 'hear' && (
                   <div>
                     <SectionLabel>Słuch Zayry · rozpoznawanie mowy</SectionLabel>
+
+                    <button
+                      onClick={() => {
+                        const v = !turbo;
+                        setTurbo(v);
+                        void (v ? enableTurbo() : disableTurbo());
+                      }}
+                      className="mb-2 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-line px-2.5 py-2 text-left transition-colors hover:border-accent/30"
+                    >
+                      <span className="flex flex-col">
+                        <span className="flex items-center gap-1.5 text-[11.5px] font-bold text-ink">
+                          <Zap size={12} className="text-accent" /> Tryb turbo
+                        </span>
+                        <span className="text-[10px] leading-snug text-dim">
+                          {turbo
+                            ? turboActive()
+                              ? 'włączony — rozpoznawanie używa wszystkich rdzeni'
+                              : 'włączony — przeładuj stronę, by zadziałał'
+                            : 'wyłączony — rozpoznawanie na jednym rdzeniu (wolno)'}
+                        </span>
+                      </span>
+                      <span
+                        className={`relative h-4.5 w-8 shrink-0 rounded-full transition-colors ${
+                          turbo ? 'bg-accent' : 'bg-surface2'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 size-3.5 rounded-full bg-white shadow transition-all ${
+                            turbo ? 'left-4' : 'left-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {(() => {
+                      const t = getPerf();
+                      if (!t) return null;
+                      return (
+                        <div className="mb-2 rounded-xl border border-line px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold text-dim">
+                            Ostatnia odpowiedź · {fmt(t.total)}
+                          </p>
+                          <p className="mt-0.5 text-[10px] text-dim">
+                            słuch <span className="text-ink">{fmt(t.asr)}</span> · mózg{' '}
+                            <span className="text-ink">{fmt(t.brain)}</span> · głos{' '}
+                            <span className="text-ink">{fmt(t.voice)}</span>
+                          </p>
+                          {asrDevice() && (
+                            <p className="mt-0.5 text-[10px] text-dim">
+                              liczy na: <span className="text-ink">{asrDevice()}</span>
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="flex flex-col gap-1.5">
                       <button
                         onClick={() => {
@@ -467,6 +526,18 @@ export function VoiceSettings({
                       Dokładność rozpoznawania
                     </p>
                     <div className="flex gap-1.5">
+                      <button
+                        onClick={() => {
+                          setAsrQuality('instant');
+                          setQuality('instant');
+                        }}
+                        className={rowCls(quality === 'instant')}
+                      >
+                        <span className="flex flex-col items-start">
+                          <span>Błyskawiczny</span>
+                          <span className="text-[10px] font-medium text-dim">~40 MB</span>
+                        </span>
+                      </button>
                       <button
                         onClick={() => {
                           setAsrQuality('fast');

@@ -44,6 +44,8 @@ import {
 } from './engine/llm';
 import { sttSupported, type SttHandle } from './engine/stt';
 import { getHearingMode, startHearing } from './engine/hearing';
+import { initTurbo } from './engine/turbo';
+import { setPerf } from './engine/perf';
 import { diagnoseMic, isFramed, micPolicyAllowed, type MicState } from './engine/mic';
 import { MicUnlock } from './components/MicUnlock';
 import { Stage } from './components/Stage';
@@ -93,6 +95,7 @@ export default function App() {
   const [hearSeconds, setHearSeconds] = useState(0);
   const [hearLevel, setHearLevel] = useState(0);
   const [lastHeard, setLastHeard] = useState('');
+  const perfRef = useRef({ t0: 0, asr: 0, brain: 0, voice: 0 });
   const [brain, setBrain] = useState<Brain>(() => {
     const saved = localStorage.getItem('zayra-brain');
     return BRAINS.find((m) => m.id === saved) ?? DEFAULT_BRAIN;
@@ -268,9 +271,11 @@ export default function App() {
     let started = false;
     let chain: Promise<void> = Promise.resolve();
     let captionAcc = '';
+    const brainT0 = Date.now();
     const onSentence = (raw: string) => {
       const s = cleanAnswer(raw);
       if (!s) return;
+      if (!perfRef.current.brain) perfRef.current.brain = Date.now() - brainT0;
       captionAcc += (captionAcc ? ' ' : '') + s;
       setCaptionText(captionAcc);
       captionTextRef.current = captionAcc;
@@ -283,6 +288,13 @@ export default function App() {
           if (gen !== genRef.current) return;
           if (!started) {
             started = true;
+            perfRef.current.voice = Math.max(0, Date.now() - brainT0 - perfRef.current.brain);
+            setPerf({
+              asr: perfRef.current.asr,
+              brain: perfRef.current.brain,
+              voice: perfRef.current.voice,
+              total: Date.now() - perfRef.current.t0,
+            });
             engine.beginStream(() => finishSpeaking());
             setState('speaking');
             startCaptionTimer(Math.max(70, WORD_MS));
@@ -340,6 +352,7 @@ export default function App() {
     setMicLive(false);
     setState('thinking');
     const g = genRef.current;
+    perfRef.current = { t0: Date.now(), asr: 0, brain: 0, voice: 0 };
 
     // Tor offline rozpoznaje mowę dopiero po zatrzymaniu — trzeba poczekać,
     // inaczej Zayra czytała pusty tekst i mówiła „nie dosłyszałam”.
@@ -352,6 +365,7 @@ export default function App() {
     void Promise.race([handle.done, cap]).then((text) => {
       if (genRef.current !== g) return; // użytkownik przerwał
       const final = (text || transcriptRef.current).trim();
+      perfRef.current.asr = Date.now() - perfRef.current.t0;
       setLastHeard(final);
       setLlmProgress(null);
       later(() => void respond(final), 200);
@@ -576,11 +590,16 @@ export default function App() {
       } catch {
         /* trudno, głos wczyta się i tak */
       }
+      void initTurbo();
       const ok = await tryLoadPublishedVoice();
       if (ok) {
         const saved = localStorage.getItem('zayra-voice-id');
         if (!saved || saved === CUSTOM_SLOT) setVoiceId(CUSTOM_SLOT);
         await applyVoiceProfile(profileRef.current);
+        // rozgrzej Piper w tle: pierwsze zdanie nie może czekać na model
+        void synthesize('Cześć.', voiceIdRef.current).catch(() => {
+          /* rozgrzewka jest opcjonalna */
+        });
       } else if (voiceIdRef.current === CUSTOM_SLOT) {
         // pamięć przeglądarki nie pozwala zapisać klonu — mów zapasowym, nie milcz
         setVoiceId('pl_PL-gosia-medium');

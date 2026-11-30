@@ -16,10 +16,12 @@ export const getHearingMode = (): HearingMode =>
   localStorage.getItem(KEY) === 'browser' ? 'browser' : 'offline';
 export const setHearingMode = (m: HearingMode) => localStorage.setItem(KEY, m);
 
-export type AsrQuality = 'fast' | 'accurate';
+export type AsrQuality = 'instant' | 'fast' | 'accurate';
 const QKEY = 'zayra-hearing-quality';
-export const getAsrQuality = (): AsrQuality =>
-  localStorage.getItem(QKEY) === 'accurate' ? 'accurate' : 'fast';
+export const getAsrQuality = (): AsrQuality => {
+  const v = localStorage.getItem(QKEY);
+  return v === 'accurate' || v === 'instant' ? v : 'fast';
+};
 export const setAsrQuality = (q: AsrQuality) => {
   localStorage.setItem(QKEY, q);
   worker?.postMessage({ type: 'quality', quality: q });
@@ -40,6 +42,8 @@ export interface OfflineCallbacks extends SttCallbacks {
 
 let worker: Worker | null = null;
 let ready = false;
+let device = '';
+export const asrDevice = () => device;
 let seq = 0;
 const pending = new Map<number, { resolve: (t: string) => void; reject: (e: Error) => void }>();
 
@@ -55,6 +59,7 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
       ratio?: number;
       mb?: number;
       totalMb?: number;
+      device?: string;
     };
     if (d.type === 'progress') {
       const pct = Math.round(Math.min(1, d.ratio ?? 0) * 100);
@@ -65,6 +70,8 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
           ? 'Przygotowuję słuch…'
           : `Pobieram słuch… ${pct}%${totalMb > 1 ? ` (${mb.toFixed(0)}/${totalMb.toFixed(0)} MB)` : ''}`,
       );
+    } else if (d.type === 'device') {
+      device = d.device ?? '';
     } else if (d.type === 'ready') {
       ready = true;
       onStatus?.(null);

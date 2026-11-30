@@ -6,11 +6,14 @@ env.allowLocalModels = false;
 
 // GitHub Pages nie ma COOP/COEP, więc SharedArrayBuffer jest niedostępny.
 // Wymuś jeden wątek WASM — inaczej runtime nie wystartuje.
+const isolated = (self as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
+const threads = isolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)) : 1;
 try {
   const wasm = (env.backends as unknown as { onnx?: { wasm?: Record<string, unknown> } })?.onnx
     ?.wasm;
   if (wasm) {
-    wasm.numThreads = 1;
+    // bez izolacji (COOP/COEP) SharedArrayBuffer nie istnieje -> tylko 1 wątek
+    wasm.numThreads = threads;
     wasm.proxy = false;
   }
 } catch {
@@ -19,6 +22,7 @@ try {
 
 /** tiny mylił polskie końcówki („Kim jest te"). base/small są wyraźnie trafniejsze. */
 export const ASR_MODELS = {
+  instant: 'Xenova/whisper-tiny',
   fast: 'Xenova/whisper-base',
   accurate: 'Xenova/whisper-small',
 } as const;
@@ -72,12 +76,30 @@ function load(quality: AsrQuality): Promise<Asr> {
   if (!p) {
     // GPU bywa kilka razy szybszy niż WASM; gdy nie ma — wracamy do CPU
     const gpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
-    p = (gpu ? make(model, 'webgpu').catch(() => make(model, 'wasm')) : make(model, 'wasm')).then(
-      (asr) => {
-        self.postMessage({ type: 'progress', ratio: 1, mb: 0, totalMb: 0 });
-        return asr;
-      },
-    );
+    let onGpu = false;
+    p = (
+      gpu
+        ? make(model, 'webgpu')
+            .then((a) => {
+              onGpu = true;
+              return a;
+            })
+            .catch(() => make(model, 'wasm'))
+        : make(model, 'wasm')
+    ).then(async (asr) => {
+      self.postMessage({ type: 'progress', ratio: 1, mb: 0, totalMb: 0 });
+      self.postMessage({
+        type: 'device',
+        device: onGpu ? 'GPU' : `CPU · ${threads} ${threads === 1 ? 'wątek' : 'wątki'}`,
+      });
+      // rozgrzewka: pierwsze rozpoznanie jest najdroższe, niech wypadnie w tle
+      try {
+        await asr(new Float32Array(16000), { language: 'polish', task: 'transcribe' });
+      } catch {
+        /* rozgrzewka jest opcjonalna */
+      }
+      return asr;
+    });
     p.catch(() => loaded.delete(model));
     loaded.set(model, p);
   }
