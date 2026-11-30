@@ -42,7 +42,8 @@ import {
   type Brain,
   type ChatMessage,
 } from './engine/llm';
-import { startStt, sttSupported, type SttHandle } from './engine/stt';
+import { sttSupported, type SttHandle } from './engine/stt';
+import { getHearingMode, startHearing } from './engine/hearing';
 import { diagnoseMic, isFramed, micPolicyAllowed, type MicState } from './engine/mic';
 import { MicUnlock } from './components/MicUnlock';
 import { Stage } from './components/Stage';
@@ -329,18 +330,33 @@ export default function App() {
   const finishListening = () => {
     listeningRef.current = false;
     clearTimers();
-    sttRef.current?.stop();
+    const handle = sttRef.current;
     sttRef.current = null;
+    handle?.stop();
     engine.disableMic();
     setMicLive(false);
     setState('thinking');
-    const transcript = transcriptRef.current.trim();
-    later(() => void respond(transcript), 350);
+    const g = genRef.current;
+
+    // Tor offline rozpoznaje mowę dopiero po zatrzymaniu — trzeba poczekać,
+    // inaczej Zayra czytała pusty tekst i mówiła „nie dosłyszałam”.
+    const immediate = transcriptRef.current.trim();
+    if (!handle) {
+      later(() => void respond(immediate), 350);
+      return;
+    }
+    const cap = new Promise<string>((r) => setTimeout(() => r(''), 90000));
+    void Promise.race([handle.done, cap]).then((text) => {
+      if (genRef.current !== g) return; // użytkownik przerwał
+      const final = (text || transcriptRef.current).trim();
+      setLlmProgress(null);
+      later(() => void respond(final), 200);
+    });
   };
 
   const beginListening = () => {
-    if (!sttSupported()) {
-      showToast('Ta przeglądarka nie rozpoznaje mowy — napisz pytanie (najlepiej Chrome/Edge).', 4500);
+    if (getHearingMode() === 'browser' && !sttSupported()) {
+      showToast('Ta przeglądarka nie rozpoznaje mowy — przełącz słuch na offline albo napisz.', 5000);
       setAskOpen(true);
       return;
     }
@@ -378,7 +394,8 @@ export default function App() {
       }
       setMicBlocked(false);
       if (!listeningRef.current) return; // użytkownik już przerwał
-      sttRef.current = startStt({
+      sttRef.current = startHearing({
+        onStatus: (s) => setLlmProgress(s),
         onInterim: (t) => {
           transcriptRef.current = t;
           setHeardText(t);

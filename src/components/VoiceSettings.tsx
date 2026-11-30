@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, FileJson, FileAudio, Loader2, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
+import { Check, Download, FileJson, FileAudio, Loader2, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { VoiceId } from '@diffusionstudio/vits-web';
 import {
@@ -26,6 +26,7 @@ import {
   testCloudSources,
   type Brain,
 } from '../engine/llm';
+import { getHearingMode, preloadHearing, setHearingMode } from '../engine/hearing';
 import { IconButton } from './IconButton';
 
 interface Props {
@@ -37,11 +38,12 @@ interface Props {
   onBrainChange: (b: Brain) => void;
 }
 
-type Tab = 'voice' | 'sound' | 'brain';
+type Tab = 'voice' | 'sound' | 'brain' | 'hear';
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'voice', label: 'Głos' },
   { id: 'sound', label: 'Brzmienie' },
   { id: 'brain', label: 'Mózg' },
+  { id: 'hear', label: 'Słuch' },
 ];
 
 export function VoiceSettings({
@@ -70,6 +72,7 @@ export function VoiceSettings({
   const cfgInput = useRef<HTMLInputElement>(null);
 
   const [showUpload, setShowUpload] = useState(false);
+  const [hearMode, setHearMode] = useState(getHearingMode());
 
   useEffect(() => {
     if (open) void hasCustomVoice().then(setCustomInstalled);
@@ -358,6 +361,55 @@ export function VoiceSettings({
                         );
                       })}
                     </div>
+                  </div>
+                )}
+
+                {tab === 'hear' && (
+                  <div>
+                    <SectionLabel>Słuch Zayry · rozpoznawanie mowy</SectionLabel>
+                    <div className="flex flex-col gap-1.5">
+                      <button
+                        onClick={() => {
+                          setHearingMode('offline');
+                          setHearMode('offline');
+                        }}
+                        className={rowCls(hearMode === 'offline')}
+                      >
+                        <span className="flex flex-col items-start">
+                          <span>Offline · Whisper</span>
+                          <span className="text-[10px] font-medium text-dim">
+                            własny mikrofon, bez Google · pobiera się raz (~40 MB)
+                          </span>
+                        </span>
+                        {hearMode === 'offline' && <Check size={14} className="text-accent" />}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setHearingMode('browser');
+                          setHearMode('browser');
+                        }}
+                        className={rowCls(hearMode === 'browser')}
+                      >
+                        <span className="flex flex-col items-start">
+                          <span>Przeglądarka · online</span>
+                          <span className="text-[10px] font-medium text-dim">
+                            napisy na żywo, ale zależy od usługi Chrome
+                          </span>
+                        </span>
+                        {hearMode === 'browser' && <Check size={14} className="text-accent" />}
+                      </button>
+                    </div>
+                    <button
+                      onClick={() => preloadHearing((s) => setStatus(s ?? 'Słuch gotowy ✓'))}
+                      className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line px-2.5 py-1.5 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
+                    >
+                      <Download size={12} /> Przygotuj słuch offline
+                    </button>
+                    <p className="mt-2 text-[10px] leading-snug text-dim">
+                      Offline rozpoznaje po polsku na Twoim urządzeniu — działa też bez internetu i
+                      nie wysyła dźwięku nigdzie. Po zatrzymaniu mikrofonu Zayra przez chwilę
+                      przetwarza nagranie, dlatego napis pojawia się z małym opóźnieniem.
+                    </p>
                   </div>
                 )}
 

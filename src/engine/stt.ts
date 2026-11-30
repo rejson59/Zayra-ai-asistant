@@ -12,6 +12,8 @@ export interface SttCallbacks {
 export interface SttHandle {
   stop: () => void;
   abort: () => void;
+  /** Tekst końcowy — w torze offline dochodzi dopiero po rozpoznaniu. */
+  done: Promise<string>;
 }
 
 /** Błędy, po których nie ma sensu wznawiać nasłuchu. */
@@ -40,6 +42,15 @@ export function startStt(cb: SttCallbacks): SttHandle | null {
   let fatal = false;
   let restarts = 0;
   let lastInterim = '';
+  let settle: (t: string) => void = () => {};
+  const done = new Promise<string>((r) => {
+    settle = r;
+  });
+  const emitFinal = () => {
+    const t = (finalText + lastInterim).trim();
+    cb.onFinal?.(t);
+    settle(t);
+  };
 
   rec.onresult = (e: any) => {
     restarts = 0; // jest kontakt z usługą — można wznawiać bez limitu
@@ -69,7 +80,7 @@ export function startStt(cb: SttCallbacks): SttHandle | null {
   rec.onend = () => {
     if (stopped || fatal) {
       if (!stopped) stopped = true;
-      cb.onFinal?.((finalText + lastInterim).trim());
+      emitFinal();
       return;
     }
     if (restarts < 30) {
@@ -82,12 +93,13 @@ export function startStt(cb: SttCallbacks): SttHandle | null {
       }
     }
     stopped = true;
-    cb.onFinal?.((finalText + lastInterim).trim());
+    emitFinal();
   };
 
   try {
     rec.start();
   } catch {
+    settle('');
     return null;
   }
 
@@ -100,7 +112,7 @@ export function startStt(cb: SttCallbacks): SttHandle | null {
         /* ignore */
       }
       // gdyby onend nie odpalił, i tak oddaj to, co usłyszeliśmy
-      setTimeout(() => cb.onFinal?.((finalText + lastInterim).trim()), 120);
+      setTimeout(emitFinal, 120);
     },
     abort: () => {
       stopped = true;
@@ -110,6 +122,8 @@ export function startStt(cb: SttCallbacks): SttHandle | null {
       } catch {
         /* ignore */
       }
+      settle((finalText + lastInterim).trim());
     },
+    done,
   };
 }
