@@ -1,7 +1,7 @@
 import { motion } from 'motion/react';
 import { Check, Copy, ExternalLink, Loader2, Mic, MicOff, RefreshCw, X } from 'lucide-react';
 import { useState } from 'react';
-import { copyAppUrl, openTopLevel, requestMic, type MicState } from '../engine/mic';
+import { PUBLIC_URL, copyAppUrl, openTopLevel, requestMic, type MicState } from '../engine/mic';
 
 interface Props {
   state: MicState;
@@ -12,7 +12,7 @@ interface Props {
 const COPY: Record<MicState, { title: string; body: string }> = {
   framed: {
     title: 'Podgląd blokuje mikrofon',
-    body: 'Zayra działa tu w ramce podglądu, która nie przepuszcza mikrofonu — to ustawienie podglądu, nie Zayry. Otwórz ją jako zwykłą kartę, a mikrofon zadziała normalnie.',
+    body: 'Ten podgląd nie przepuszcza mikrofonu. Zayra ma jednak swój stały adres w internecie — otwórz go poniżej, a mikrofon zadziała normalnie. To zwykła strona, nie podgląd.',
   },
   denied: {
     title: 'Mikrofon jest wyłączony dla tej strony',
@@ -103,7 +103,7 @@ export function MicUnlock({ state, onClose, onReady }: Props) {
                 }}
                 className="flex cursor-pointer items-center justify-center gap-2 rounded-full bg-accent px-4 py-2 text-[12.5px] font-bold text-on-accent"
               >
-                <ExternalLink size={14} /> Otwórz w nowej karcie
+                <ExternalLink size={14} /> Otwórz Zayrę (mikrofon działa)
               </button>
               <button
                 onClick={() => void copyAppUrl().then(setCopied)}
@@ -112,9 +112,12 @@ export function MicUnlock({ state, onClose, onReady }: Props) {
                 {copied ? <Check size={13} /> : <Copy size={13} />}
                 {copied ? 'Adres skopiowany' : 'Skopiuj adres Zayry'}
               </button>
+              <p className="rounded-xl bg-surface2 px-2.5 py-1.5 text-[10px] leading-snug break-all text-dim">
+                {PUBLIC_URL}
+              </p>
               <p className="text-[10.5px] leading-snug text-dim">
-                W nowej karcie kliknij mikrofon i wybierz „Zezwól”. Ustawienia i głos Zayry zostają
-                te same.
+                Na tej stronie kliknij mikrofon i wybierz „Zezwól”. Głos Zayry pobierze się tam raz
+                (~64 MB) i potem działa offline.
               </p>
             </>
           ) : (

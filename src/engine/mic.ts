@@ -75,15 +75,21 @@ export async function requestMic(): Promise<MicState> {
   }
 }
 
+/** Stały, publiczny adres Zayry (GitHub Pages) — zwykła karta, mikrofon działa. */
+export const PUBLIC_URL = 'https://rejson59.github.io/Zayra-ai-asistant/';
+
+/** Z podglądu prowadzimy na adres publiczny, bo podglądu nie da się otworzyć osobno. */
+export const appUrl = (): string => (isFramed() ? PUBLIC_URL : window.location.href);
+
 /** Otwiera Zayrę jako pełną kartę — tam mikrofon działa normalnie. */
 export const openTopLevel = (): boolean => {
-  const w = window.open(window.location.href, '_blank', 'noopener,noreferrer');
+  const w = window.open(appUrl(), '_blank', 'noopener,noreferrer');
   return !!w;
 };
 
 export const copyAppUrl = async (): Promise<boolean> => {
   try {
-    await navigator.clipboard.writeText(window.location.href);
+    await navigator.clipboard.writeText(appUrl());
     return true;
   } catch {
     return false;
