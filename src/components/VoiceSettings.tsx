@@ -27,10 +27,13 @@ import {
   type Brain,
 } from '../engine/llm';
 import {
+  getAsrQuality,
   getHearingMode,
   preloadHearing,
+  setAsrQuality,
   setHearingMode,
   startOfflineStt,
+  type AsrQuality,
 } from '../engine/hearing';
 import { IconButton } from './IconButton';
 
@@ -78,6 +81,7 @@ export function VoiceSettings({
 
   const [showUpload, setShowUpload] = useState(false);
   const [hearMode, setHearMode] = useState(getHearingMode());
+  const [quality, setQuality] = useState<AsrQuality>(getAsrQuality());
   const [hearTest, setHearTest] = useState<{ phase: string; text: string; done: boolean } | null>(
     null,
   );
@@ -437,6 +441,38 @@ export function VoiceSettings({
                         {hearMode === 'browser' && <Check size={14} className="text-accent" />}
                       </button>
                     </div>
+                    <p className="mt-2.5 mb-1.5 text-[10.5px] font-bold tracking-wide text-dim uppercase">
+                      Dokładność rozpoznawania
+                    </p>
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => {
+                          setAsrQuality('fast');
+                          setQuality('fast');
+                        }}
+                        className={rowCls(quality === 'fast')}
+                      >
+                        <span className="flex flex-col items-start">
+                          <span>Szybki</span>
+                          <span className="text-[10px] font-medium text-dim">~80 MB</span>
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setAsrQuality('accurate');
+                          setQuality('accurate');
+                        }}
+                        className={rowCls(quality === 'accurate')}
+                      >
+                        <span className="flex flex-col items-start">
+                          <span>Dokładny</span>
+                          <span className="text-[10px] font-medium text-dim">
+                            ~250 MB · lepsza polszczyzna
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+
                     <div className="mt-2 flex gap-1.5">
                       <button
                         onClick={() => preloadHearing((s) => setStatus(s ?? 'Słuch gotowy ✓'))}

@@ -12,6 +12,15 @@ export const getHearingMode = (): HearingMode =>
   localStorage.getItem(KEY) === 'browser' ? 'browser' : 'offline';
 export const setHearingMode = (m: HearingMode) => localStorage.setItem(KEY, m);
 
+export type AsrQuality = 'fast' | 'accurate';
+const QKEY = 'zayra-hearing-quality';
+export const getAsrQuality = (): AsrQuality =>
+  localStorage.getItem(QKEY) === 'accurate' ? 'accurate' : 'fast';
+export const setAsrQuality = (q: AsrQuality) => {
+  localStorage.setItem(QKEY, q);
+  worker?.postMessage({ type: 'quality', quality: q });
+};
+
 export interface OfflineCallbacks extends SttCallbacks {
   onStatus?: (s: string | null) => void;
   onLevel?: (level: number) => void;
@@ -53,6 +62,7 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
     }
   };
   worker.onerror = () => onError?.('Nie udało się uruchomić słuchu offline.');
+  worker.postMessage({ type: 'quality', quality: getAsrQuality() });
   return worker;
 }
 
@@ -85,6 +95,29 @@ function resample(input: Float32Array, from: number, to = 16000): Float32Array {
     const frac = pos - i0;
     out[i] = input[i0] * (1 - frac) + input[i1] * frac;
   }
+  return out;
+}
+
+/**
+ * Przygotowanie nagrania: ucina ciszę na brzegach i wyrównuje głośność.
+ * Whisper gubi się na cichym dźwięku i „dopowiada” rzeczy w ciszy.
+ */
+function tidy(input: Float32Array, rate: number): Float32Array {
+  const gate = 0.008;
+  let first = 0;
+  let last = input.length - 1;
+  while (first < input.length && Math.abs(input[first]) < gate) first++;
+  while (last > first && Math.abs(input[last]) < gate) last--;
+  if (last <= first) return new Float32Array(0);
+  const pad = Math.floor(rate * 0.2);
+  first = Math.max(0, first - pad);
+  last = Math.min(input.length - 1, last + pad);
+  const slice = input.subarray(first, last + 1);
+  let peak = 0;
+  for (let i = 0; i < slice.length; i++) peak = Math.max(peak, Math.abs(slice[i]));
+  const gain = peak > 0.001 ? Math.min(6, 0.92 / peak) : 1;
+  const out = new Float32Array(slice.length);
+  for (let i = 0; i < slice.length; i++) out[i] = slice[i] * gain;
   return out;
 }
 
@@ -148,7 +181,11 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       if (Date.now() - lastPartialAt < 2600) return;
       partialBusy = true;
       lastPartialAt = Date.now();
-      const audio = resample(snapshot(14), sampleRate);
+      const audio = tidy(resample(snapshot(14), sampleRate), 16000);
+      if (audio.length < 1600) {
+        partialBusy = false;
+        return;
+      }
       const w = getWorker(cb.onStatus, cb.onError);
       void transcribe(audio, w)
         .then((text) => {
@@ -179,7 +216,12 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       merged.set(c, off);
       off += c.length;
     }
-    const audio = resample(merged, sampleRate);
+    const audio = tidy(resample(merged, sampleRate), 16000);
+    if (audio.length < 1600) {
+      cb.onFinal?.('');
+      settle('');
+      return;
+    }
     cb.onStatus?.('Rozpoznaję mowę…');
     try {
       const w = getWorker(cb.onStatus, cb.onError);
@@ -204,7 +246,12 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       const Ctor =
         window.AudioContext ??
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      ctx = new Ctor();
+      try {
+        // 16 kHz od razu: przeglądarka przeskaluje dźwięk porządnie, bez zniekształceń
+        ctx = new Ctor({ sampleRate: 16000 });
+      } catch {
+        ctx = new Ctor();
+      }
       await ctx.resume();
       sampleRate = ctx.sampleRate;
       source = ctx.createMediaStreamSource(stream);
