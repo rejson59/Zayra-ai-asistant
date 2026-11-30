@@ -21,6 +21,11 @@ export const setAsrQuality = (q: AsrQuality) => {
   worker?.postMessage({ type: 'quality', quality: q });
 };
 
+const LKEY = 'zayra-hearing-live';
+/** Podgląd w trakcie mówienia obciąża CPU i opóźnia wynik końcowy. */
+export const getLivePreview = (): boolean => localStorage.getItem(LKEY) === '1';
+export const setLivePreview = (v: boolean) => localStorage.setItem(LKEY, v ? '1' : '0');
+
 export interface OfflineCallbacks extends SttCallbacks {
   onStatus?: (s: string | null) => void;
   onLevel?: (level: number) => void;
@@ -43,9 +48,18 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
       text?: string;
       message?: string;
       ratio?: number;
+      mb?: number;
+      totalMb?: number;
     };
     if (d.type === 'progress') {
-      onStatus?.(`Pobieram słuch offline… ${Math.round((d.ratio ?? 0) * 100)}%`);
+      const pct = Math.round(Math.min(1, d.ratio ?? 0) * 100);
+      const mb = d.mb ?? 0;
+      const totalMb = d.totalMb ?? 0;
+      onStatus?.(
+        pct >= 100
+          ? 'Przygotowuję słuch…'
+          : `Pobieram słuch… ${pct}%${totalMb > 1 ? ` (${mb.toFixed(0)}/${totalMb.toFixed(0)} MB)` : ''}`,
+      );
     } else if (d.type === 'ready') {
       ready = true;
       onStatus?.(null);
@@ -177,11 +191,12 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       const total = chunks.reduce((n, c) => n + c.length, 0);
       const dur = total / sampleRate;
       cb.onSeconds?.(dur);
-      if (partialBusy || dur < 1.5) return;
-      if (Date.now() - lastPartialAt < 2600) return;
+      if (!getLivePreview()) return;
+      if (partialBusy || dur < 2.5) return;
+      if (Date.now() - lastPartialAt < 5000) return;
       partialBusy = true;
       lastPartialAt = Date.now();
-      const audio = tidy(resample(snapshot(14), sampleRate), 16000);
+      const audio = tidy(resample(snapshot(8), sampleRate), 16000);
       if (audio.length < 1600) {
         partialBusy = false;
         return;
@@ -222,15 +237,21 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       settle('');
       return;
     }
+    const t0 = Date.now();
     cb.onStatus?.('Rozpoznaję mowę…');
+    const tick = setInterval(() => {
+      cb.onStatus?.(`Rozpoznaję mowę… ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    }, 250);
     try {
       const w = getWorker(cb.onStatus, cb.onError);
       const text = await transcribe(audio, w);
+      clearInterval(tick);
       cb.onStatus?.(null);
       if (text) cb.onInterim?.(text);
       cb.onFinal?.(text);
       settle(text);
     } catch (err) {
+      clearInterval(tick);
       cb.onStatus?.(null);
       cb.onError?.(err instanceof Error ? err.message : 'Błąd rozpoznawania');
       cb.onFinal?.('');

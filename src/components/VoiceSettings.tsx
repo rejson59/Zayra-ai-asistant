@@ -29,6 +29,8 @@ import {
 import {
   getAsrQuality,
   getHearingMode,
+  getLivePreview,
+  setLivePreview,
   preloadHearing,
   setAsrQuality,
   setHearingMode,
@@ -82,6 +84,7 @@ export function VoiceSettings({
   const [showUpload, setShowUpload] = useState(false);
   const [hearMode, setHearMode] = useState(getHearingMode());
   const [quality, setQuality] = useState<AsrQuality>(getAsrQuality());
+  const [live, setLive] = useState(getLivePreview());
   const [hearTest, setHearTest] = useState<{ phase: string; text: string; done: boolean } | null>(
     null,
   );
@@ -193,12 +196,18 @@ export function VoiceSettings({
   const runHearingTest = () => {
     setHearTest({ phase: 'Nagrywam 5 s — mów teraz…', text: '', done: false });
     let latest = '';
+    let downloading = false;
     const handle = startOfflineStt({
       onStatus: (s) => {
-        if (s) setHearTest({ phase: s, text: latest, done: false });
+        if (s) {
+          downloading = s.startsWith('Pobieram') || s.startsWith('Przygotowuję');
+          setHearTest({ phase: s, text: latest, done: false });
+        }
       },
-      onSeconds: (v) =>
-        setHearTest({ phase: `Nagrywam ${v.toFixed(1)} / 5 s — mów…`, text: latest, done: false }),
+      onSeconds: (v) => {
+        if (downloading) return; // nie migaj: pobieranie ma pierwszeństwo
+        setHearTest({ phase: `Nagrywam ${v.toFixed(1)} / 5 s — mów…`, text: latest, done: false });
+      },
       onInterim: (t) => {
         latest = t;
         setHearTest({ phase: 'Rozpoznaję…', text: t, done: false });
@@ -472,6 +481,33 @@ export function VoiceSettings({
                         </span>
                       </button>
                     </div>
+
+                    <button
+                      onClick={() => {
+                        const v = !live;
+                        setLive(v);
+                        setLivePreview(v);
+                      }}
+                      className="mt-1.5 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-line px-2.5 py-1.5 text-left transition-colors hover:border-accent/30"
+                    >
+                      <span className="flex flex-col">
+                        <span className="text-[11px] font-bold text-ink">Podgląd w trakcie mówienia</span>
+                        <span className="text-[10px] text-dim">
+                          {live ? 'włączony — wynik końcowy przyjdzie wolniej' : 'wyłączony — szybciej (polecane)'}
+                        </span>
+                      </span>
+                      <span
+                        className={`relative h-4.5 w-8 shrink-0 rounded-full transition-colors ${
+                          live ? 'bg-accent' : 'bg-surface2'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 size-3.5 rounded-full bg-white shadow transition-all ${
+                            live ? 'left-4' : 'left-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
 
                     <div className="mt-2 flex gap-1.5">
                       <button

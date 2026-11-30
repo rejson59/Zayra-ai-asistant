@@ -1,11 +1,11 @@
 /// <reference lib="webworker" />
-/** Offline'owe rozpoznawanie mowy (Whisper, WASM). Bez Google, bez internetu po pobraniu. */
+/** Offline'owe rozpoznawanie mowy (Whisper). Bez Google, bez internetu po pobraniu. */
 import { pipeline, env } from '@huggingface/transformers';
 
 env.allowLocalModels = false;
 
 // GitHub Pages nie ma COOP/COEP, więc SharedArrayBuffer jest niedostępny.
-// Wymuś jeden wątek — inaczej WASM nie wystartuje.
+// Wymuś jeden wątek WASM — inaczej runtime nie wystartuje.
 try {
   const wasm = (env.backends as unknown as { onnx?: { wasm?: Record<string, unknown> } })?.onnx
     ?.wasm;
@@ -28,26 +28,56 @@ type Asr = (audio: Float32Array, opts: Record<string, unknown>) => Promise<{ tex
 const loaded = new Map<string, Promise<Asr>>();
 let current: AsrQuality = 'fast';
 
+/** Postęp liczony ze WSZYSTKICH plików razem — inaczej procent skacze przy każdym pliku. */
+const files = new Map<string, { loaded: number; total: number }>();
+let highWater = 0;
+function reportProgress(raw: unknown) {
+  const q = raw as { status?: string; file?: string; loaded?: number; total?: number };
+  if (!q?.file) return;
+  const rec = files.get(q.file) ?? { loaded: 0, total: 0 };
+  if (q.status === 'progress' && q.total) {
+    rec.loaded = q.loaded ?? 0;
+    rec.total = q.total;
+  } else if (q.status === 'done') {
+    rec.loaded = rec.total || rec.loaded;
+  }
+  files.set(q.file, rec);
+  let sumLoaded = 0;
+  let sumTotal = 0;
+  for (const f of files.values()) {
+    sumLoaded += f.loaded;
+    sumTotal += f.total;
+  }
+  const ratio = sumTotal ? sumLoaded / sumTotal : 0;
+  highWater = Math.max(highWater, ratio); // nigdy nie cofaj paska
+  self.postMessage({
+    type: 'progress',
+    ratio: highWater,
+    mb: sumLoaded / 1048576,
+    totalMb: sumTotal / 1048576,
+  });
+}
+
+async function make(model: string, device: 'webgpu' | 'wasm'): Promise<Asr> {
+  return (await pipeline('automatic-speech-recognition', model, {
+    dtype: 'q8',
+    device,
+    progress_callback: reportProgress,
+  })) as unknown as Asr;
+}
+
 function load(quality: AsrQuality): Promise<Asr> {
   const model = ASR_MODELS[quality];
   let p = loaded.get(model);
   if (!p) {
-    p = pipeline('automatic-speech-recognition', model, {
-      dtype: 'q8',
-      device: 'wasm',
-      progress_callback: (raw: unknown) => {
-        const q = raw as { status?: string; file?: string; loaded?: number; total?: number };
-        if (q?.status === 'progress' && q.total) {
-          self.postMessage({
-            type: 'progress',
-            file: q.file,
-            ratio: Math.min(1, (q.loaded ?? 0) / q.total),
-          });
-        } else if (q?.status === 'done') {
-          self.postMessage({ type: 'progress', file: q.file, ratio: 1 });
-        }
+    // GPU bywa kilka razy szybszy niż WASM; gdy nie ma — wracamy do CPU
+    const gpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    p = (gpu ? make(model, 'webgpu').catch(() => make(model, 'wasm')) : make(model, 'wasm')).then(
+      (asr) => {
+        self.postMessage({ type: 'progress', ratio: 1, mb: 0, totalMb: 0 });
+        return asr;
       },
-    }) as unknown as Promise<Asr>;
+    );
     p.catch(() => loaded.delete(model));
     loaded.set(model, p);
   }
@@ -60,10 +90,15 @@ self.onmessage = async (e: MessageEvent) => {
     id?: number;
     audio?: Float32Array;
     quality?: AsrQuality;
+    stale?: boolean;
   };
   const id = data?.id ?? 0;
   try {
-    if (data?.quality) current = data.quality;
+    if (data?.quality && data.quality !== current) {
+      current = data.quality;
+      files.clear();
+      highWater = 0;
+    }
     if (data?.type === 'load') {
       await load(current);
       self.postMessage({ type: 'ready', quality: current });
@@ -71,12 +106,12 @@ self.onmessage = async (e: MessageEvent) => {
     }
     if (data?.type === 'transcribe' && data.audio) {
       const asr = await load(current);
+      // krótkie pytanie = jedno przejście; dzielenie na kawałki tylko dla długich nagrań
+      const long = data.audio.length > 16000 * 25;
       const out = await asr(data.audio, {
         language: 'polish',
         task: 'transcribe',
-        chunk_length_s: 30,
-        stride_length_s: 5,
-        // krótkie pytania: bez powtórek i bez „dopowiadania” ciszy
+        ...(long ? { chunk_length_s: 30, stride_length_s: 5 } : {}),
         no_repeat_ngram_size: 3,
         return_timestamps: false,
       });
