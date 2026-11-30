@@ -44,7 +44,7 @@ import {
 } from './engine/llm';
 import { sttSupported, type SttHandle } from './engine/stt';
 import { getHearingMode, startHearing } from './engine/hearing';
-import { initTurbo } from './engine/turbo';
+import { cleanupTurbo } from './engine/turbo';
 import { setPerf } from './engine/perf';
 import { diagnoseMic, isFramed, micPolicyAllowed, type MicState } from './engine/mic';
 import { MicUnlock } from './components/MicUnlock';
@@ -361,10 +361,26 @@ export default function App() {
       later(() => void respond(immediate), 350);
       return;
     }
-    const cap = new Promise<string>((r) => setTimeout(() => r(''), 90000));
+    let timedOut = false;
+    const cap = new Promise<string>((r) =>
+      setTimeout(() => {
+        timedOut = true;
+        r('');
+      }, 35000),
+    );
     void Promise.race([handle.done, cap]).then((text) => {
       if (genRef.current !== g) return; // użytkownik przerwał
       const final = (text || transcriptRef.current).trim();
+      if (!final && timedOut) {
+        setLlmProgress(null);
+        setState('idle');
+        setAskOpen(true);
+        showToast(
+          'Rozpoznawanie trwało zbyt długo. Spróbuj krótszego pytania albo napisz je poniżej.',
+          6000,
+        );
+        return;
+      }
       perfRef.current.asr = Date.now() - perfRef.current.t0;
       setLastHeard(final);
       setLlmProgress(null);
@@ -590,7 +606,7 @@ export default function App() {
       } catch {
         /* trudno, głos wczyta się i tak */
       }
-      void initTurbo();
+      void cleanupTurbo();
       const ok = await tryLoadPublishedVoice();
       if (ok) {
         const saved = localStorage.getItem('zayra-voice-id');

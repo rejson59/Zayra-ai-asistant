@@ -20,7 +20,7 @@ export type AsrQuality = 'instant' | 'fast' | 'accurate';
 const QKEY = 'zayra-hearing-quality';
 export const getAsrQuality = (): AsrQuality => {
   const v = localStorage.getItem(QKEY);
-  return v === 'accurate' || v === 'instant' ? v : 'fast';
+  return v === 'accurate' || v === 'fast' ? v : 'instant';
 };
 export const setAsrQuality = (q: AsrQuality) => {
   localStorage.setItem(QKEY, q);

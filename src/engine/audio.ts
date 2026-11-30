@@ -352,7 +352,7 @@ export class VoiceEngine {
         this.silence = 0;
       } else if (this.voiceHeard) {
         this.silence += dt;
-        if (this.silence > 2.4) {
+        if (this.silence > 1.2) {
           this.resetVad();
           this.onListeningEnd?.();
         }
