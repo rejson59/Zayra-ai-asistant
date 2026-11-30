@@ -43,6 +43,8 @@ import {
   type ChatMessage,
 } from './engine/llm';
 import { startStt, sttSupported, type SttHandle } from './engine/stt';
+import { diagnoseMic, isFramed, micPolicyAllowed, type MicState } from './engine/mic';
+import { MicUnlock } from './components/MicUnlock';
 import { Stage } from './components/Stage';
 import { IconButton } from './components/IconButton';
 import { StatusPill } from './components/StatusPill';
@@ -95,6 +97,7 @@ export default function App() {
   const [askOpen, setAskOpen] = useState(false);
   const [askText, setAskText] = useState('');
   const [micBlocked, setMicBlocked] = useState(false);
+  const [micHelp, setMicHelp] = useState<MicState | null>(null);
   const askOpenRef = useRef(askOpen);
   askOpenRef.current = askOpen;
 
@@ -336,6 +339,12 @@ export default function App() {
       setAskOpen(true);
       return;
     }
+    // ramka podglądu nie przepuszcza mikrofonu — nie próbuj, tylko pokaż jak odblokować
+    if (isFramed() && !micPolicyAllowed()) {
+      setMicBlocked(true);
+      setMicHelp('framed');
+      return;
+    }
     genRef.current++;
     clearTimers();
     cancelSpeech();
@@ -363,8 +372,7 @@ export default function App() {
           setMicLive(false);
           setState('idle');
           setMicBlocked(true);
-          setAskOpen(true);
-          showToast('Mikrofon zablokowany w podglądzie — otwórz w nowej karcie albo napisz pytanie.', 5000);
+          setMicHelp(err === 'service-not-allowed' ? 'framed' : 'denied');
         }
       },
     });
@@ -378,13 +386,9 @@ export default function App() {
       sttRef.current = null;
       setState('idle');
       setMicBlocked(true);
-      setAskOpen(true);
-      showToast(
-        engine.micError === 'NotFoundError' || engine.micError === 'OverconstrainedError'
-          ? 'Nie widzę mikrofonu — napisz pytanie poniżej.'
-          : 'Mikrofon zablokowany w podglądzie — otwórz w nowej karcie albo napisz pytanie.',
-        5000,
-      );
+      const e = engine.micError;
+      if (e === 'NotFoundError' || e === 'OverconstrainedError') setMicHelp('no-device');
+      else void diagnoseMic().then(setMicHelp);
     });
   };
 
@@ -496,6 +500,13 @@ export default function App() {
     localStorage.setItem('zayra-voice-id', voiceId);
     clearSessionCache();
   }, [voiceId]);
+
+  // sprawdź mikrofon bez pytania o zgodę — pokaż przycisk odblokowania, gdy trzeba
+  useEffect(() => {
+    void diagnoseMic().then((s) => {
+      if (s === 'framed' || s === 'denied' || s === 'no-device') setMicBlocked(true);
+    });
+  }, []);
 
   // cache sesji ONNX (przyspieszenie) + auto-wczytanie głosu + profil głosu
   useEffect(() => {
@@ -764,17 +775,29 @@ export default function App() {
 
         {micBlocked && (
           <button
-            onClick={() => window.open(window.location.href, '_blank', 'noopener')}
-            className="flex cursor-pointer items-center gap-1.5 text-[11.5px] font-semibold text-dim transition-colors hover:text-accent"
+            onClick={() => void diagnoseMic().then(setMicHelp)}
+            className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line px-3 py-1 text-[11.5px] font-semibold text-dim transition-colors hover:border-accent/40 hover:text-accent"
           >
             <ExternalLink size={12} />
-            Otwórz w nowej karcie — tam mikrofon działa
+            Odblokuj mikrofon
           </button>
         )}
 
         <div className="absolute bottom-7 left-6 hidden lg:block">
           <LabPanel state={state} onForce={force} onDemo={runDemo} />
         </div>
+
+        {micHelp && (
+          <MicUnlock
+            state={micHelp}
+            onClose={() => setMicHelp(null)}
+            onReady={() => {
+              setMicHelp(null);
+              setMicBlocked(false);
+              beginListening();
+            }}
+          />
+        )}
       </footer>
         </>
       )}
