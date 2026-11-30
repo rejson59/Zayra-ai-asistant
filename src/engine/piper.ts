@@ -12,6 +12,10 @@ export const PL_VOICES: PlVoice[] = [
   { id: 'pl_PL-mc_speech-medium', name: 'McSpeech · męski' },
 ];
 
+/** Adresy głosu działają i na dev (/), i na GitHub Pages (/<repo>/). */
+const VOICE_ONNX_URL = `${import.meta.env.BASE_URL}voice/zayra.onnx`;
+const VOICE_CFG_URL = `${import.meta.env.BASE_URL}voice/zayra.onnx.json`;
+
 /** Dedykowany slot na własny głos — pliki trafiają do OPFS pod tą nazwą. */
 export const CUSTOM_SLOT: VoiceId = 'pl_PL-mls_6892-low';
 const CUSTOM_ONNX = 'pl_PL-mls_6892-low.onnx';
@@ -120,7 +124,7 @@ export function ensureCustomVoice(onProgress?: (p: number) => void): Promise<boo
         return false;
       }
       onProgress?.(0);
-      const res = await fetch('/voice/zayra.onnx');
+      const res = await fetch(VOICE_ONNX_URL);
       if (!res.ok) {
         lastVoiceError = 'missing';
         return false;
@@ -147,7 +151,7 @@ export function ensureCustomVoice(onProgress?: (p: number) => void): Promise<boo
         lastVoiceError = 'missing';
         return false;
       }
-      const cfgRes = await fetch('/voice/zayra.onnx.json');
+      const cfgRes = await fetch(VOICE_CFG_URL);
       if (!cfgRes.ok) {
         lastVoiceError = 'missing';
         return false;
@@ -176,7 +180,7 @@ export function ensureCustomVoice(onProgress?: (p: number) => void): Promise<boo
 /** Czy głos Zayry jest dostępny do pobrania z serwera (tanio, bez ściągania 63 MB). */
 export async function publishedVoiceAvailable(): Promise<boolean> {
   try {
-    const r = await fetch('/voice/zayra.onnx', { method: 'HEAD' });
+    const r = await fetch(VOICE_ONNX_URL, { method: 'HEAD' });
     return r.ok;
   } catch {
     return false;

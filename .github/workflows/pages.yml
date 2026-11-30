@@ -1,0 +1,61 @@
+name: Deploy Zayra to GitHub Pages
+
+on:
+  push:
+    branches: ['arena/**', 'main']
+    paths-ignore:
+      - 'training/**'
+      - 'samples/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# tylko jedno wdrożenie naraz; nowe przerywa starsze
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: npm run build
+
+      - name: SPA fallback (404 -> index)
+        run: cp dist/index.html dist/404.html
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # środowisko github-pages ma regułę „tylko main”; własne środowisko pozwala
+    # wdrażać z gałęzi roboczej (deploy-pages dopuszcza inną nazwę środowiska)
+    environment:
+      name: zayra-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
