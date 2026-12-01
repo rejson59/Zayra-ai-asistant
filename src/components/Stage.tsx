@@ -2,24 +2,22 @@ import { useEffect, useRef } from 'react';
 import type { VoiceState } from '../engine/sim';
 import type { VoiceEngine } from '../engine/audio';
 import { PALETTES, clonePalette, lerpPalette, type Theme } from '../engine/palette';
-import { conceptById, type ConceptId } from '../visualizers';
+import { createBars } from '../visualizers/bars';
 
 interface Props {
-  concept: ConceptId;
   state: VoiceState;
   theme: Theme;
   engine: VoiceEngine;
 }
 
 /** Scena: jeden canvas, pętla rAF, silnik głosu i płynna paleta. */
-export function Stage({ concept, state, theme, engine }: Props) {
+export function Stage({ state, theme, engine }: Props) {
+  const drawRef = useRef(createBars());
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const stateRef = useRef(state);
   stateRef.current = state;
-  const conceptRef = useRef(concept);
-  conceptRef.current = concept;
   const engineRef = useRef(engine);
   engineRef.current = engine;
   const targetPal = useRef(PALETTES[theme]);
@@ -54,7 +52,7 @@ export function Stage({ concept, state, theme, engine }: Props) {
       const frame = engineRef.current.update(dt, stateRef.current);
       lerpPalette(curPal.current, targetPal.current, 1 - Math.exp(-dt * 8));
       ctx.clearRect(0, 0, w, h);
-      conceptById(conceptRef.current).draw(ctx, w, h, frame, curPal.current);
+      drawRef.current(ctx, w, h, frame, curPal.current);
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);

@@ -1,7 +1,14 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, Download, FileJson, FileAudio, Loader2, Mic, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
+import { Check, FileJson, FileAudio, Loader2, Mic, Play, Settings2, Trash2, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { VoiceId } from '@diffusionstudio/vits-web';
+import {
+  asrDevice,
+  getHearingMode,
+  preloadHearing,
+  setHearingMode,
+  startOfflineStt,
+} from '../engine/hearing';
 import {
   CUSTOM_SLOT,
   PL_VOICES,
@@ -26,18 +33,6 @@ import {
   testCloudSources,
   type Brain,
 } from '../engine/llm';
-import {
-  getAsrQuality,
-  asrDevice,
-  getHearingMode,
-  getLivePreview,
-  setLivePreview,
-  preloadHearing,
-  setAsrQuality,
-  setHearingMode,
-  startOfflineStt,
-  type AsrQuality,
-} from '../engine/hearing';
 import { fmt, getPerf } from '../engine/perf';
 import { IconButton } from './IconButton';
 
@@ -85,8 +80,6 @@ export function VoiceSettings({
 
   const [showUpload, setShowUpload] = useState(false);
   const [hearMode, setHearMode] = useState(getHearingMode());
-  const [quality, setQuality] = useState<AsrQuality>(getAsrQuality());
-  const [live, setLive] = useState(getLivePreview());
   const [hearTest, setHearTest] = useState<{
     phase: string;
     text: string;
@@ -432,45 +425,8 @@ export function VoiceSettings({
 
                 {tab === 'hear' && (
                   <div>
-                    <SectionLabel>Słuch Zayry · rozpoznawanie mowy</SectionLabel>
-
-                    {(() => {
-                      const t = getPerf();
-                      if (!t) return null;
-                      return (
-                        <div className="mb-2 rounded-xl border border-line px-2.5 py-1.5">
-                          <p className="text-[10px] font-semibold text-dim">
-                            Ostatnia odpowiedź · {fmt(t.total)}
-                          </p>
-                          <p className="mt-0.5 text-[10px] text-dim">
-                            słuch <span className="text-ink">{fmt(t.asr)}</span> · mózg{' '}
-                            <span className="text-ink">{fmt(t.brain)}</span> · głos{' '}
-                            <span className="text-ink">{fmt(t.voice)}</span>
-                          </p>
-                          {asrDevice() && (
-                            <p className="mt-0.5 text-[10px] text-dim">
-                              liczy na: <span className="text-ink">{asrDevice()}</span>
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    <SectionLabel>Słuch Zayry</SectionLabel>
                     <div className="flex flex-col gap-1.5">
-                      <button
-                        onClick={() => {
-                          setHearingMode('offline');
-                          setHearMode('offline');
-                        }}
-                        className={rowCls(hearMode === 'offline')}
-                      >
-                        <span className="flex flex-col items-start">
-                          <span>Offline · Whisper</span>
-                          <span className="text-[10px] font-medium text-dim">
-                            własny mikrofon, bez Google · pobiera się raz (~40 MB)
-                          </span>
-                        </span>
-                        {hearMode === 'offline' && <Check size={14} className="text-accent" />}
-                      </button>
                       <button
                         onClick={() => {
                           setHearingMode('browser');
@@ -479,151 +435,81 @@ export function VoiceSettings({
                         className={rowCls(hearMode === 'browser')}
                       >
                         <span className="flex flex-col items-start">
-                          <span>Przeglądarka · online</span>
+                          <span>Przeglądarka · od razu</span>
                           <span className="text-[10px] font-medium text-dim">
-                            napisy na żywo, ale zależy od usługi Chrome
+                            napisy na żywo, nic się nie pobiera (polecane)
                           </span>
                         </span>
                         {hearMode === 'browser' && <Check size={14} className="text-accent" />}
                       </button>
-                    </div>
-                    <p className="mt-2.5 mb-1.5 text-[10.5px] font-bold tracking-wide text-dim uppercase">
-                      Dokładność rozpoznawania
-                    </p>
-                    <div className="flex gap-1.5">
                       <button
                         onClick={() => {
-                          setAsrQuality('instant');
-                          setQuality('instant');
+                          setHearingMode('offline');
+                          setHearMode('offline');
+                          preloadHearing((st) => setStatus(st ?? 'Słuch gotowy ✓'));
                         }}
-                        className={rowCls(quality === 'instant')}
+                        className={rowCls(hearMode === 'offline')}
                       >
                         <span className="flex flex-col items-start">
-                          <span>Błyskawiczny</span>
-                          <span className="text-[10px] font-medium text-dim">~40 MB</span>
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => {
-                          setAsrQuality('fast');
-                          setQuality('fast');
-                        }}
-                        className={rowCls(quality === 'fast')}
-                      >
-                        <span className="flex flex-col items-start">
-                          <span>Szybki</span>
-                          <span className="text-[10px] font-medium text-dim">~80 MB</span>
-                        </span>
-                      </button>
-                      <button
-                        onClick={() => {
-                          setAsrQuality('accurate');
-                          setQuality('accurate');
-                        }}
-                        className={rowCls(quality === 'accurate')}
-                      >
-                        <span className="flex flex-col items-start">
-                          <span>Dokładny</span>
+                          <span>Offline · zapasowo</span>
                           <span className="text-[10px] font-medium text-dim">
-                            ~250 MB · lepsza polszczyzna
+                            liczy na Twoim sprzęcie, wolniej (~40 MB raz)
                           </span>
                         </span>
+                        {hearMode === 'offline' && <Check size={14} className="text-accent" />}
                       </button>
                     </div>
 
                     <button
-                      onClick={() => {
-                        const v = !live;
-                        setLive(v);
-                        setLivePreview(v);
-                      }}
-                      className="mt-1.5 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-line px-2.5 py-1.5 text-left transition-colors hover:border-accent/30"
+                      onClick={runHearingTest}
+                      disabled={hearTest !== null && !hearTest.done}
+                      className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line px-2.5 py-1.5 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink disabled:opacity-50"
                     >
-                      <span className="flex flex-col">
-                        <span className="text-[11px] font-bold text-ink">Podgląd w trakcie mówienia</span>
-                        <span className="text-[10px] text-dim">
-                          {live ? 'włączony — wynik końcowy przyjdzie wolniej' : 'wyłączony — szybciej (polecane)'}
-                        </span>
-                      </span>
-                      <span
-                        className={`relative h-4.5 w-8 shrink-0 rounded-full transition-colors ${
-                          live ? 'bg-accent' : 'bg-surface2'
-                        }`}
-                      >
-                        <span
-                          className={`absolute top-0.5 size-3.5 rounded-full bg-white shadow transition-all ${
-                            live ? 'left-4' : 'left-0.5'
-                          }`}
-                        />
-                      </span>
+                      {hearTest !== null && !hearTest.done ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <Mic size={12} />
+                      )}
+                      Sprawdź słuch offline (5 s)
                     </button>
 
-                    <div className="mt-2 flex gap-1.5">
-                      <button
-                        onClick={() => preloadHearing((s) => setStatus(s ?? 'Słuch gotowy ✓'))}
-                        className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-line px-2.5 py-1.5 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
-                      >
-                        <Download size={12} /> Pobierz model
-                      </button>
-                      <button
-                        onClick={runHearingTest}
-                        disabled={hearTest !== null && !hearTest.done}
-                        className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent px-2.5 py-1.5 text-[10.5px] font-bold text-on-accent disabled:opacity-50"
-                      >
-                        {hearTest !== null && !hearTest.done ? (
-                          <Loader2 size={12} className="animate-spin" />
-                        ) : (
-                          <Mic size={12} />
-                        )}
-                        Sprawdź słuch
-                      </button>
-                    </div>
                     {hearTest && (
                       <div className="mt-2 rounded-xl border border-line px-2.5 py-2">
                         <p className="text-[10.5px] font-semibold text-dim">{hearTest.phase}</p>
                         {hearTest.text && (
-                          <p className="mt-1 text-[12px] leading-snug text-ink">
-                            „{hearTest.text}”
-                          </p>
+                          <p className="mt-1 text-[12px] leading-snug text-ink">„{hearTest.text}”</p>
                         )}
                         {hearTest.url && (
-                          <div className="mt-2 flex items-center gap-2">
-                            <button
-                              onClick={() => {
-                                const a = new Audio(hearTest.url);
-                                void a.play();
-                              }}
-                              className="flex cursor-pointer items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
-                            >
-                              <Play size={11} /> Odsłuchaj nagranie
-                            </button>
-                            {typeof hearTest.seconds === 'number' && (
-                              <span className="text-[10px] text-dim">
-                                {hearTest.seconds.toFixed(1)} s
-                              </span>
-                            )}
-                          </div>
-                        )}
-                        {hearTest.url && hearTest.done && (
-                          <p className="mt-1.5 text-[10px] leading-snug text-dim">
-                            Nagranie brzmi normalnie, a tekst jest błędny? Winny jest model —
-                            przełącz na „Dokładny”. Nagranie brzmi zniekształcone lub przyspieszone?
-                            Winny jest tor dźwięku.
-                          </p>
-                        )}
-                        {hearTest.done && !hearTest.text && (
-                          <p className="mt-1 text-[10.5px] leading-snug text-dim">
-                            Nic nie rozpoznałam. Mów głośniej i bliżej mikrofonu, albo przełącz na
-                            tryb „Przeglądarka”.
-                          </p>
+                          <button
+                            onClick={() => {
+                              const a = new Audio(hearTest.url);
+                              void a.play();
+                            }}
+                            className="mt-1.5 flex cursor-pointer items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[10.5px] font-semibold text-dim transition-colors hover:text-ink"
+                          >
+                            <Play size={11} /> Odsłuchaj nagranie
+                          </button>
                         )}
                       </div>
                     )}
-                    <p className="mt-2 text-[10px] leading-snug text-dim">
-                      Offline rozpoznaje po polsku na Twoim urządzeniu — działa też bez internetu i
-                      nie wysyła dźwięku nigdzie. Po zatrzymaniu mikrofonu Zayra przez chwilę
-                      przetwarza nagranie, dlatego napis pojawia się z małym opóźnieniem.
-                    </p>
+
+                    {(() => {
+                      const t = getPerf();
+                      if (!t) return null;
+                      return (
+                        <div className="mt-2 rounded-xl border border-line px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold text-dim">
+                            Ostatnia odpowiedź · {fmt(t.total)}
+                          </p>
+                          <p className="mt-0.5 text-[10px] text-dim">
+                            słuch <span className="text-ink">{fmt(t.asr)}</span> · mózg{' '}
+                            <span className="text-ink">{fmt(t.brain)}</span> · głos{' '}
+                            <span className="text-ink">{fmt(t.voice)}</span>
+                            {asrDevice() && <> · {asrDevice()}</>}
+                          </p>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 

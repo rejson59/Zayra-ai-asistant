@@ -1,19 +1,15 @@
 /// <reference lib="webworker" />
-/** Offline'owe rozpoznawanie mowy (Whisper). Bez Google, bez internetu po pobraniu. */
+/** Zapasowe rozpoznawanie mowy offline (Whisper tiny). Jeden model, bez opcji. */
 import { pipeline, env } from '@huggingface/transformers';
 
 env.allowLocalModels = false;
 
-// GitHub Pages nie ma COOP/COEP, więc SharedArrayBuffer jest niedostępny.
-// Wymuś jeden wątek WASM — inaczej runtime nie wystartuje.
-// Paczka zawiera tylko jednowątkowy wariant WASM (asyncify). Wymuszenie
-// wielu wątków zawieszało silnik — nie ruszać bez dołożenia pliku threaded.
-const threads = 1;
+// Paczka zawiera tylko jednowątkowy wariant WASM (asyncify).
+// Wymuszenie wielu wątków zawieszało silnik — nie zmieniać.
 try {
   const wasm = (env.backends as unknown as { onnx?: { wasm?: Record<string, unknown> } })?.onnx
     ?.wasm;
   if (wasm) {
-    // bez izolacji (COOP/COEP) SharedArrayBuffer nie istnieje -> tylko 1 wątek
     wasm.numThreads = 1;
     wasm.proxy = false;
   }
@@ -21,19 +17,12 @@ try {
   /* starsze wersje */
 }
 
-/** tiny mylił polskie końcówki („Kim jest te"). base/small są wyraźnie trafniejsze. */
-export const ASR_MODELS = {
-  instant: 'Xenova/whisper-tiny',
-  fast: 'Xenova/whisper-base',
-  accurate: 'Xenova/whisper-small',
-} as const;
-export type AsrQuality = keyof typeof ASR_MODELS;
+const MODEL = 'Xenova/whisper-tiny';
 
 type Asr = (audio: Float32Array, opts: Record<string, unknown>) => Promise<{ text?: string }>;
-const loaded = new Map<string, Promise<Asr>>();
-let current: AsrQuality = 'fast';
+let loading: Promise<Asr> | null = null;
 
-/** Postęp liczony ze WSZYSTKICH plików razem — inaczej procent skacze przy każdym pliku. */
+/** Postęp ze wszystkich plików razem, nigdy się nie cofa. */
 const files = new Map<string, { loaded: number; total: number }>();
 let highWater = 0;
 function reportProgress(raw: unknown) {
@@ -53,8 +42,7 @@ function reportProgress(raw: unknown) {
     sumLoaded += f.loaded;
     sumTotal += f.total;
   }
-  const ratio = sumTotal ? sumLoaded / sumTotal : 0;
-  highWater = Math.max(highWater, ratio); // nigdy nie cofaj paska
+  highWater = Math.max(highWater, sumTotal ? sumLoaded / sumTotal : 0);
   self.postMessage({
     type: 'progress',
     ratio: highWater,
@@ -63,73 +51,56 @@ function reportProgress(raw: unknown) {
   });
 }
 
-async function make(model: string, device: 'webgpu' | 'wasm'): Promise<Asr> {
-  return (await pipeline('automatic-speech-recognition', model, {
+async function make(device: 'webgpu' | 'wasm'): Promise<Asr> {
+  return (await pipeline('automatic-speech-recognition', MODEL, {
     dtype: 'q8',
     device,
     progress_callback: reportProgress,
   })) as unknown as Asr;
 }
 
-function load(quality: AsrQuality): Promise<Asr> {
-  const model = ASR_MODELS[quality];
-  let p = loaded.get(model);
-  if (!p) {
-    // GPU bywa kilka razy szybszy niż WASM; gdy nie ma — wracamy do CPU
+function load(): Promise<Asr> {
+  if (!loading) {
     const gpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
     let onGpu = false;
-    p = (
+    loading = (
       gpu
-        ? make(model, 'webgpu')
+        ? make('webgpu')
             .then((a) => {
               onGpu = true;
               return a;
             })
-            .catch(() => make(model, 'wasm'))
-        : make(model, 'wasm')
+            .catch(() => make('wasm'))
+        : make('wasm')
     ).then(async (asr) => {
       self.postMessage({ type: 'progress', ratio: 1, mb: 0, totalMb: 0 });
-      self.postMessage({
-        type: 'device',
-        device: onGpu ? 'GPU' : `CPU · ${threads} ${threads === 1 ? 'wątek' : 'wątki'}`,
-      });
-      // rozgrzewka: pierwsze rozpoznanie jest najdroższe, niech wypadnie w tle
+      self.postMessage({ type: 'device', device: onGpu ? 'GPU' : 'CPU' });
+      // rozgrzewka w tle — pierwsze pytanie nie płaci za inicjalizację
       try {
         await asr(new Float32Array(16000), { language: 'polish', task: 'transcribe' });
       } catch {
-        /* rozgrzewka jest opcjonalna */
+        /* opcjonalne */
       }
       return asr;
     });
-    p.catch(() => loaded.delete(model));
-    loaded.set(model, p);
+    loading.catch(() => {
+      loading = null;
+    });
   }
-  return p;
+  return loading;
 }
 
 self.onmessage = async (e: MessageEvent) => {
-  const data = e.data as {
-    type?: string;
-    id?: number;
-    audio?: Float32Array;
-    quality?: AsrQuality;
-    stale?: boolean;
-  };
+  const data = e.data as { type?: string; id?: number; audio?: Float32Array };
   const id = data?.id ?? 0;
   try {
-    if (data?.quality && data.quality !== current) {
-      current = data.quality;
-      files.clear();
-      highWater = 0;
-    }
     if (data?.type === 'load') {
-      await load(current);
-      self.postMessage({ type: 'ready', quality: current });
+      await load();
+      self.postMessage({ type: 'ready' });
       return;
     }
     if (data?.type === 'transcribe' && data.audio) {
-      const asr = await load(current);
-      // krótkie pytanie = jedno przejście; dzielenie na kawałki tylko dla długich nagrań
+      const asr = await load();
       const long = data.audio.length > 16000 * 25;
       const out = await asr(data.audio, {
         language: 'polish',

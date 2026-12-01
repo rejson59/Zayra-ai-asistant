@@ -1,51 +1,33 @@
 /**
- * Słuch Zayry. Dwa tory:
- *  - 'offline': własny mikrofon + Whisper w przeglądarce (nie zależy od Google),
- *  - 'browser': Web Speech API (szybki, ale wymaga usługi przeglądarki).
- *
- * Nagrywanie idzie przez MediaRecorder, a odsłuchany plik dekodujemy i
- * przeskalowujemy w OfflineAudioContext. Wcześniej ScriptProcessor przy
- * wymuszonym 16 kHz dawał zniekształcony dźwięk („Kim jesteś” -> „Wielka wioska”).
+ * Słuch Zayry — dwie drogi, bez dodatkowych pokręteł:
+ *  - 'browser' (domyślnie): rozpoznawanie przeglądarki, wynik od razu, bez pobierania,
+ *  - 'offline': zapasowo Whisper w przeglądarce, gdy przeglądarka nie rozpoznaje mowy.
  */
 import { startStt, type SttCallbacks, type SttHandle } from './stt';
 
-export type HearingMode = 'offline' | 'browser';
+export type HearingMode = 'browser' | 'offline';
 
 const KEY = 'zayra-hearing';
 export const getHearingMode = (): HearingMode =>
-  localStorage.getItem(KEY) === 'browser' ? 'browser' : 'offline';
+  localStorage.getItem(KEY) === 'offline' ? 'offline' : 'browser';
 export const setHearingMode = (m: HearingMode) => localStorage.setItem(KEY, m);
-
-export type AsrQuality = 'instant' | 'fast' | 'accurate';
-const QKEY = 'zayra-hearing-quality';
-export const getAsrQuality = (): AsrQuality => {
-  const v = localStorage.getItem(QKEY);
-  return v === 'accurate' || v === 'fast' ? v : 'instant';
-};
-export const setAsrQuality = (q: AsrQuality) => {
-  localStorage.setItem(QKEY, q);
-  worker?.postMessage({ type: 'quality', quality: q });
-};
-
-const LKEY = 'zayra-hearing-live';
-/** Podgląd w trakcie mówienia obciąża CPU i opóźnia wynik końcowy. */
-export const getLivePreview = (): boolean => localStorage.getItem(LKEY) === '1';
-export const setLivePreview = (v: boolean) => localStorage.setItem(LKEY, v ? '1' : '0');
 
 export interface OfflineCallbacks extends SttCallbacks {
   onStatus?: (s: string | null) => void;
   onLevel?: (level: number) => void;
   onSeconds?: (s: number) => void;
-  /** Gotowe nagranie — można go odsłuchać i sprawdzić, czy dźwięk jest poprawny. */
+  /** Gotowe nagranie do odsłuchu (test w ustawieniach). */
   onAudio?: (blob: Blob, seconds: number) => void;
 }
 
 let worker: Worker | null = null;
 let ready = false;
 let device = '';
-export const asrDevice = () => device;
 let seq = 0;
 const pending = new Map<number, { resolve: (t: string) => void; reject: (e: Error) => void }>();
+
+export const asrDevice = () => device;
+export const hearingReady = () => ready;
 
 function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) => void): Worker {
   if (worker) return worker;
@@ -63,12 +45,11 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
     };
     if (d.type === 'progress') {
       const pct = Math.round(Math.min(1, d.ratio ?? 0) * 100);
-      const mb = d.mb ?? 0;
       const totalMb = d.totalMb ?? 0;
       onStatus?.(
         pct >= 100
           ? 'Przygotowuję słuch…'
-          : `Pobieram słuch… ${pct}%${totalMb > 1 ? ` (${mb.toFixed(0)}/${totalMb.toFixed(0)} MB)` : ''}`,
+          : `Pobieram słuch… ${pct}%${totalMb > 1 ? ` (${(d.mb ?? 0).toFixed(0)}/${totalMb.toFixed(0)} MB)` : ''}`,
       );
     } else if (d.type === 'device') {
       device = d.device ?? '';
@@ -88,7 +69,6 @@ function getWorker(onStatus?: (s: string | null) => void, onError?: (e: string) 
     }
   };
   worker.onerror = () => onError?.('Nie udało się uruchomić słuchu offline.');
-  worker.postMessage({ type: 'quality', quality: getAsrQuality() });
   return worker;
 }
 
@@ -96,8 +76,6 @@ export function preloadHearing(onStatus?: (s: string | null) => void): void {
   if (ready) return;
   getWorker(onStatus).postMessage({ type: 'load' });
 }
-
-export const hearingReady = () => ready;
 
 function transcribe(audio: Float32Array, w: Worker): Promise<string> {
   const id = ++seq;
@@ -123,10 +101,9 @@ async function blobTo16k(blob: Blob): Promise<Float32Array> {
   } finally {
     void ctx.close();
   }
-  const target = 16000;
-  if (decoded.sampleRate === target) return new Float32Array(decoded.getChannelData(0));
-  const frames = Math.max(1, Math.ceil(decoded.duration * target));
-  const off = new OfflineAudioContext(1, frames, target);
+  if (decoded.sampleRate === 16000) return new Float32Array(decoded.getChannelData(0));
+  const frames = Math.max(1, Math.ceil(decoded.duration * 16000));
+  const off = new OfflineAudioContext(1, frames, 16000);
   const src = off.createBufferSource();
   src.buffer = decoded;
   src.connect(off.destination);
@@ -135,15 +112,15 @@ async function blobTo16k(blob: Blob): Promise<Float32Array> {
   return new Float32Array(rendered.getChannelData(0));
 }
 
-/** Ucina ciszę na brzegach i wyrównuje głośność (Whisper gubi się na cichym dźwięku). */
-function tidy(input: Float32Array, rate = 16000): Float32Array {
+/** Ucina ciszę na brzegach i wyrównuje głośność. */
+function tidy(input: Float32Array): Float32Array {
   const gate = 0.008;
   let first = 0;
   let last = input.length - 1;
   while (first < input.length && Math.abs(input[first]) < gate) first++;
   while (last > first && Math.abs(input[last]) < gate) last--;
   if (last <= first) return new Float32Array(0);
-  const pad = Math.floor(rate * 0.2);
+  const pad = 3200; // 0,2 s przy 16 kHz
   first = Math.max(0, first - pad);
   last = Math.min(input.length - 1, last + pad);
   const slice = input.subarray(first, last + 1);
@@ -156,8 +133,7 @@ function tidy(input: Float32Array, rate = 16000): Float32Array {
 }
 
 function pickMime(): string {
-  const options = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
-  for (const m of options) {
+  for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) return m;
   }
   return '';
@@ -173,8 +149,6 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
   const parts: Blob[] = [];
   let stopped = false;
   let startedAt = 0;
-  let partialBusy = false;
-  let lastPartialAt = 0;
   let settle: (t: string) => void = () => {};
   const done = new Promise<string>((r) => {
     settle = r;
@@ -195,16 +169,6 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
     stream = null;
   };
 
-  const currentBlob = () => new Blob(parts, { type: recorder?.mimeType || 'audio/webm' });
-
-  const recognise = async (blob: Blob): Promise<string> => {
-    const raw = await blobTo16k(blob);
-    const audio = tidy(raw);
-    if (audio.length < 1600) return '';
-    const w = getWorker(cb.onStatus, cb.onError);
-    return transcribe(audio, w);
-  };
-
   const finish = () => {
     if (stopped) return;
     stopped = true;
@@ -219,7 +183,7 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
     rec.onstop = () => {
       cleanup();
       void (async () => {
-        const blob = currentBlob();
+        const blob = new Blob(parts, { type: rec.mimeType || 'audio/webm' });
         cb.onAudio?.(blob, seconds);
         if (blob.size < 1200 || seconds < 0.3) {
           cb.onFinal?.('');
@@ -232,7 +196,8 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
           cb.onStatus?.(`Rozpoznaję mowę… ${((Date.now() - t0) / 1000).toFixed(1)} s`);
         }, 250);
         try {
-          const text = await recognise(blob);
+          const audio = tidy(await blobTo16k(blob));
+          const text = audio.length < 1600 ? '' : await transcribe(audio, getWorker(cb.onStatus, cb.onError));
           clearInterval(tick);
           cb.onStatus?.(null);
           if (text) cb.onInterim?.(text);
@@ -269,43 +234,25 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
       recorder.start(250);
       startedAt = Date.now();
 
-      // tylko pomiar poziomu do słupków — nie ruszamy próbek dźwięku
+      // analiza tylko do słupków — nie dotyka nagrania
       const Ctor = audioCtor();
       ctx = new Ctor();
       await ctx.resume();
-      const src = ctx.createMediaStreamSource(stream);
-      analyser = ctx.createAnalyser();
+      ctx.createMediaStreamSource(stream).connect((analyser = ctx.createAnalyser()));
       analyser.fftSize = 1024;
-      src.connect(analyser);
       const buf = new Uint8Array(analyser.fftSize);
 
       ticker = setInterval(() => {
         if (stopped) return;
-        const secs = (Date.now() - startedAt) / 1000;
-        cb.onSeconds?.(secs);
-        if (analyser) {
-          analyser.getByteTimeDomainData(buf);
-          let sum = 0;
-          for (let i = 0; i < buf.length; i += 4) {
-            const v = (buf[i] - 128) / 128;
-            sum += v * v;
-          }
-          cb.onLevel?.(Math.min(1, Math.sqrt(sum / (buf.length / 4)) * 6));
+        cb.onSeconds?.((Date.now() - startedAt) / 1000);
+        if (!analyser) return;
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i += 4) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
         }
-        if (!getLivePreview() || partialBusy || secs < 2.5) return;
-        if (Date.now() - lastPartialAt < 5000) return;
-        partialBusy = true;
-        lastPartialAt = Date.now();
-        void recognise(currentBlob())
-          .then((text) => {
-            if (!stopped && text) cb.onInterim?.(text);
-          })
-          .catch(() => {
-            /* podgląd jest dodatkiem */
-          })
-          .finally(() => {
-            partialBusy = false;
-          });
+        cb.onLevel?.(Math.min(1, Math.sqrt(sum / (buf.length / 4)) * 6));
       }, 400);
 
       preloadHearing(cb.onStatus);
@@ -333,7 +280,7 @@ export function startOfflineStt(cb: OfflineCallbacks): SttHandle | null {
   };
 }
 
-/** Wspólny punkt wejścia — wybiera tor zgodnie z ustawieniem. */
+/** Wspólny punkt wejścia. */
 export function startHearing(cb: OfflineCallbacks): SttHandle | null {
-  return getHearingMode() === 'browser' ? startStt(cb) : startOfflineStt(cb);
+  return getHearingMode() === 'offline' ? startOfflineStt(cb) : startStt(cb);
 }

@@ -43,7 +43,7 @@ import {
   type ChatMessage,
 } from './engine/llm';
 import { sttSupported, type SttHandle } from './engine/stt';
-import { getHearingMode, startHearing } from './engine/hearing';
+import { getHearingMode, setHearingMode, startHearing } from './engine/hearing';
 import { cleanupTurbo } from './engine/turbo';
 import { setPerf } from './engine/perf';
 import { diagnoseMic, isFramed, micPolicyAllowed, type MicState } from './engine/mic';
@@ -260,7 +260,12 @@ export default function App() {
     const prompt = userText.trim();
     if (!prompt) {
       setAskOpen(true);
-      showToast('Nie rozpoznałam mowy — mów bliżej mikrofonu albo napisz pytanie poniżej.', 5000);
+      showToast(
+        getHearingMode() === 'browser'
+          ? 'Nie rozpoznałam mowy. Spróbuj ponownie, napisz poniżej albo w ⚙️ → Słuch wybierz Offline.'
+          : 'Nie rozpoznałam mowy — mów bliżej mikrofonu albo napisz pytanie poniżej.',
+        6000,
+      );
       await speakText('Nie dosłyszałam. Powtórz, proszę.', gen);
       return;
     }
@@ -460,14 +465,17 @@ export default function App() {
             setAskOpen(true);
             return;
           }
-          if (err === 'network') {
-            showToast('Rozpoznawanie mowy potrzebuje internetu (usługa przeglądarki). Napisz pytanie.', 5000);
-            setAskOpen(true);
-            return;
-          }
-          if (err === 'language-not-supported') {
-            showToast('Ta przeglądarka nie rozpoznaje polskiej mowy — użyj Chrome lub napisz pytanie.', 5500);
-            setAskOpen(true);
+          if (err === 'network' || err === 'language-not-supported') {
+            // przeglądarka nie daje rady — przejdź na słuch offline i słuchaj dalej
+            sttRef.current?.abort();
+            sttRef.current = null;
+            setHearingMode('offline');
+            showToast('Przełączam na rozpoznawanie offline — pierwsze pytanie potrwa dłużej.', 6000);
+            listeningRef.current = false;
+            engine.disableMic();
+            setMicLive(false);
+            setState('idle');
+            later(() => beginListening(), 400);
           }
         },
       });
@@ -776,7 +784,7 @@ export default function App() {
 
       <main className="flex min-h-0 flex-1 items-center px-6">
         <div className="mx-auto h-[clamp(180px,36vh,320px)] w-full max-w-[860px]">
-          <Stage concept="bars" state={state} theme={theme} engine={engine} />
+          <Stage state={state} theme={theme} engine={engine} />
         </div>
       </main>
 
