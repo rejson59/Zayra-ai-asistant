@@ -437,7 +437,6 @@ export default function App() {
       if (!listeningRef.current) return; // użytkownik już przerwał
       sttRef.current = startHearing({
         onStatus: (s) => setLlmProgress(s),
-        onSeconds: (v) => setHearSeconds(v),
         onLevel: (v) => setHearLevel(v),
         onInterim: (t) => {
           transcriptRef.current = t;
@@ -598,6 +597,15 @@ export default function App() {
     clearSessionCache();
   }, [voiceId]);
 
+  // licznik nagrywania — wspólny dla obu torów słuchu
+  useEffect(() => {
+    if (state !== 'listening') return;
+    const t0 = Date.now();
+    setHearSeconds(0);
+    const id = setInterval(() => setHearSeconds((Date.now() - t0) / 1000), 200);
+    return () => clearInterval(id);
+  }, [state]);
+
   // sprawdź mikrofon bez pytania o zgodę — pokaż przycisk odblokowania, gdy trzeba
   useEffect(() => {
     void diagnoseMic().then((s) => {
@@ -620,8 +628,8 @@ export default function App() {
         const saved = localStorage.getItem('zayra-voice-id');
         if (!saved || saved === CUSTOM_SLOT) setVoiceId(CUSTOM_SLOT);
         await applyVoiceProfile(profileRef.current);
-        // rozgrzej Piper w tle: pierwsze zdanie nie może czekać na model
-        void synthesize('Cześć.', voiceIdRef.current).catch(() => {
+        // rozgrzej Piper w tle na WŁASNYM głosie (ref bywa jeszcze nieaktualny)
+        void synthesize('Cześć.', CUSTOM_SLOT).catch(() => {
           /* rozgrzewka jest opcjonalna */
         });
       } else if (voiceIdRef.current === CUSTOM_SLOT) {
@@ -640,7 +648,9 @@ export default function App() {
   // preload lokalnego mózgu w tle (fallback offline); chmura nie wymaga pobierania
   useEffect(() => {
     localStorage.setItem('zayra-brain', brain.id);
-    const local = localModelFor(brain);
+    // Pobieraj z wyprzedzeniem TYLKO gdy użytkownik wybrał lokalny mózg.
+    // Przy Auto ładowanie 1,1 GB w tle dławiło sieć i procesor.
+    const local = brain.kind === 'local' ? localModelFor(brain) : null;
     if (local && hasWebGPU()) {
       void loadModel(local, (p) => {
         setLlmProgress(p < 1 ? `Pobieram lokalny mózg… ${Math.round(p * 100)}%` : null);

@@ -196,43 +196,51 @@ export function VoiceSettings({
     setHearTest({ phase: 'Nagrywam 5 s — mów teraz…', text: '', done: false });
     let latest = '';
     let downloading = false;
+    let failed = '';
+    let url = '';
+    let secs = 0;
+    // jeden obiekt wyniku — kolejne aktualizacje nie gubią nagrania ani błędu
+    const show = (phase: string, done: boolean) =>
+      setHearTest({ phase, text: latest, done, url: url || undefined, seconds: secs || undefined });
+
     const handle = startOfflineStt({
-      onStatus: (s) => {
-        if (s) {
-          downloading = s.startsWith('Pobieram') || s.startsWith('Przygotowuję');
-          setHearTest({ phase: s, text: latest, done: false });
-        }
+      onStatus: (st) => {
+        if (!st) return;
+        downloading = st.startsWith('Pobieram') || st.startsWith('Przygotowuję');
+        show(st, false);
       },
       onSeconds: (v) => {
-        if (downloading) return; // nie migaj: pobieranie ma pierwszeństwo
-        setHearTest({ phase: `Nagrywam ${v.toFixed(1)} / 5 s — mów…`, text: latest, done: false });
+        if (downloading) return;
+        show(`Nagrywam ${v.toFixed(1)} / 5 s — mów…`, false);
       },
       onInterim: (t) => {
         latest = t;
-        setHearTest({ phase: 'Rozpoznaję…', text: t, done: false });
+        show('Rozpoznaję…', false);
       },
-      onError: (e) => setHearTest({ phase: `Błąd: ${e}`, text: latest, done: true }),
+      onError: (e) => {
+        failed = e;
+        show(`Błąd: ${e}`, false);
+      },
       onAudio: (blob, seconds) => {
-        setHearTest((prev) => ({
-          phase: prev?.phase ?? 'Rozpoznaję…',
-          text: prev?.text ?? latest,
-          done: prev?.done ?? false,
-          url: URL.createObjectURL(blob),
-          seconds,
-        }));
+        url = URL.createObjectURL(blob);
+        secs = seconds;
       },
     });
     if (!handle) {
-      setHearTest({ phase: 'Nie udało się włączyć mikrofonu.', text: '', done: true });
+      show('Nie udało się włączyć mikrofonu.', true);
       return;
     }
     setTimeout(() => handle.stop(), 5000);
     void handle.done.then((t) => {
-      setHearTest({
-        phase: t ? 'Gotowe — usłyszałam:' : 'Gotowe — nic nie rozpoznałam',
-        text: t,
-        done: true,
-      });
+      latest = t || latest;
+      show(
+        failed
+          ? `Nie udało się rozpoznać: ${failed}`
+          : t
+            ? 'Gotowe — usłyszałam:'
+            : 'Gotowe — nic nie rozpoznałam',
+        true,
+      );
     });
   };
 
